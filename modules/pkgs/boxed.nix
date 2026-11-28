@@ -2,6 +2,7 @@
   perSystem =
     {
       pkgs,
+      pkgsUnstable,
       self',
       ...
     }:
@@ -62,7 +63,7 @@
           name = "yt-dlp";
           shareCwd = true;
           network = true;
-          prog = "${pkgs.yt-dlp}/bin/yt-dlp";
+          prog = "${pkgsUnstable.yt-dlp}/bin/yt-dlp";
         };
 
         exiftool = self'.wrappers.mkSandbox {
