@@ -17,6 +17,8 @@ pub struct PiConfig {
     pub local_only: bool,
     #[serde(default)]
     pub allow_testing: bool,
+    #[serde(default)]
+    pub git: bool,
     pub models_list: Option<ModelsList>,
     pub notes: Option<NotesName>,
     pub default_goal: Option<String>,

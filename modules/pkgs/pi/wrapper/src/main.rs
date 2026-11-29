@@ -34,6 +34,10 @@ struct Args {
     #[arg(long)]
     ro_cwd: bool,
 
+    /// Make .git writable when sharing CWD
+    #[arg(short, long, requires = "cwd")]
+    git: bool,
+
     /// Make AGENTS.md from the host CWD available to the agent, even without --cwd
     #[arg(short, long)]
     agents: bool,

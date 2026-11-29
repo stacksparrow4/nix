@@ -41,6 +41,7 @@ pub enum Target {
 pub struct Plan {
     pub target: Target,
     pub cwd: Option<CwdMode>,
+    pub git: bool,
     pub local: Option<String>,
     pub brave_search: bool,
     pub tools: Vec<String>,
@@ -117,6 +118,7 @@ impl Plan {
         Ok(Plan {
             target,
             cwd,
+            git: args.git || pi_config.as_ref().is_some_and(|(_, c)| c.git),
             local: args.local,
             brave_search,
             tools,

@@ -150,7 +150,13 @@ fn sandbox_args(
     notes: Option<&NotesFs>,
 ) -> Vec<String> {
     let mut args: Vec<String> = match plan.cwd {
-        Some(CwdMode::Rw) => vec!["--cwd".to_string(), "--ro-git".to_string()],
+        Some(CwdMode::Rw) => {
+            if plan.git {
+                vec!["--cwd".to_string()]
+            } else {
+                vec!["--cwd".to_string(), "--ro-git".to_string()]
+            }
+        }
         Some(CwdMode::Ro) => vec!["--ro-cwd".to_string()],
         None => vec![],
     };
