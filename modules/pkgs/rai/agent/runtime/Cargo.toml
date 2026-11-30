@@ -1,0 +1,10 @@
+[package]
+name = "rai-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rai-ai.workspace = true
+rai-protocol.workspace = true
+rai-tree.workspace = true
+tokio.workspace = true

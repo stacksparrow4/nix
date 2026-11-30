@@ -1,0 +1,387 @@
+use std::collections::BTreeMap;
+
+use rai_ai::{AssistantBlock, StopReason, Usage};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub type NodeId = String;
+
+pub const ABORTED_RESULT: &str = "aborted";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    User,
+    Turn,
+}
+
+impl NodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeKind::User => "user",
+            NodeKind::Turn => "turn",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeStatus {
+    Complete,
+    Streaming,
+    RunningTools,
+    Error,
+    Aborted,
+}
+
+impl NodeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NodeStatus::Complete => "complete",
+            NodeStatus::Streaming => "streaming",
+            NodeStatus::RunningTools => "running_tools",
+            NodeStatus::Error => "error",
+            NodeStatus::Aborted => "aborted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<NodeStatus> {
+        Some(match s {
+            "complete" => NodeStatus::Complete,
+            "streaming" => NodeStatus::Streaming,
+            "running_tools" => NodeStatus::RunningTools,
+            "error" => NodeStatus::Error,
+            "aborted" => NodeStatus::Aborted,
+            _ => return None,
+        })
+    }
+
+    pub fn is_running(self) -> bool {
+        matches!(self, NodeStatus::Streaming | NodeStatus::RunningTools)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkKind {
+    Tail,
+    Interior,
+}
+
+impl ForkKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForkKind::Tail => "tail",
+            ForkKind::Interior => "interior",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ForkKind> {
+        match s {
+            "tail" => Some(ForkKind::Tail),
+            "interior" => Some(ForkKind::Interior),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UserPayload {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ToolResult {
+    pub content: String,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TurnPayload {
+    pub provider: String,
+    pub api: String,
+    pub model: String,
+    #[serde(default)]
+    pub content: Vec<AssistantBlock>,
+    #[serde(default)]
+    pub tool_results: BTreeMap<String, ToolResult>,
+    #[serde(default)]
+    pub usage: Option<Usage>,
+    #[serde(default)]
+    pub stop_reason: Option<StopReason>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub struct ToolCallRef<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub arguments: &'a Value,
+}
+
+impl TurnPayload {
+    pub fn tool_calls(&self) -> Vec<ToolCallRef<'_>> {
+        self.content
+            .iter()
+            .filter_map(|b| match b {
+                AssistantBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => Some(ToolCallRef {
+                    id,
+                    name,
+                    arguments,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|b| match b {
+                AssistantBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn fill_missing_results(&mut self) {
+        let missing: Vec<String> = self
+            .tool_calls()
+            .iter()
+            .filter(|c| !self.tool_results.contains_key(c.id))
+            .map(|c| c.id.to_string())
+            .collect();
+        for id in missing {
+            self.tool_results.insert(
+                id,
+                ToolResult {
+                    content: ABORTED_RESULT.to_string(),
+                    is_error: true,
+                },
+            );
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum Body {
+    User(UserPayload),
+    Turn(TurnPayload),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Node {
+    pub id: NodeId,
+    pub parent_id: Option<NodeId>,
+    pub body: Body,
+    pub status: NodeStatus,
+    pub stop_reason: Option<StopReason>,
+    pub exchange_root_id: NodeId,
+    pub fork_kind: Option<ForkKind>,
+    pub created_at: i64,
+}
+
+impl Node {
+    pub fn kind(&self) -> NodeKind {
+        match self.body {
+            Body::User(_) => NodeKind::User,
+            Body::Turn(_) => NodeKind::Turn,
+        }
+    }
+
+    pub fn turn(&self) -> Option<&TurnPayload> {
+        match &self.body {
+            Body::Turn(t) => Some(t),
+            Body::User(_) => None,
+        }
+    }
+
+    pub fn turn_mut(&mut self) -> Option<&mut TurnPayload> {
+        match &mut self.body {
+            Body::Turn(t) => Some(t),
+            Body::User(_) => None,
+        }
+    }
+
+    pub fn user_text(&self) -> Option<&str> {
+        match &self.body {
+            Body::User(u) => Some(&u.text),
+            Body::Turn(_) => None,
+        }
+    }
+
+    pub fn search_text(&self) -> String {
+        match &self.body {
+            Body::User(u) => u.text.clone(),
+            Body::Turn(t) => {
+                let mut parts = vec![t.text()];
+                for call in t.tool_calls() {
+                    parts.push(tool_label(call.name, call.arguments, usize::MAX));
+                }
+                parts.join("\n")
+            }
+        }
+    }
+
+    pub fn summary(&self) -> NodeSummary {
+        let (label, error, tools) = match &self.body {
+            Body::User(u) => (one_line(&u.text, 200), None, vec![]),
+            Body::Turn(t) => {
+                let text = t.text();
+                let label = if !text.trim().is_empty() {
+                    one_line(&text, 200)
+                } else if t
+                    .content
+                    .iter()
+                    .any(|b| matches!(b, AssistantBlock::Thinking { .. }))
+                {
+                    "(thinking)".to_string()
+                } else {
+                    String::new()
+                };
+                let tools = t
+                    .tool_calls()
+                    .iter()
+                    .map(|c| ToolSummary {
+                        label: tool_label(c.name, c.arguments, 60),
+                        state: match t.tool_results.get(c.id) {
+                            Some(r) if r.is_error => ToolState::Error,
+                            Some(_) => ToolState::Ok,
+                            None => ToolState::Pending,
+                        },
+                    })
+                    .collect();
+                (label, t.error.clone(), tools)
+            }
+        };
+
+        NodeSummary {
+            id: self.id.clone(),
+            parent_id: self.parent_id.clone(),
+            kind: self.kind(),
+            status: self.status,
+            stop_reason: self.stop_reason,
+            exchange_root_id: self.exchange_root_id.clone(),
+            fork_kind: self.fork_kind,
+            created_at: self.created_at,
+            label,
+            error,
+            tools,
+        }
+    }
+
+    pub fn mark_aborted(&mut self) {
+        if let Some(turn) = self.turn_mut() {
+            turn.fill_missing_results();
+            turn.stop_reason = Some(StopReason::Aborted);
+        }
+        self.status = NodeStatus::Aborted;
+        self.stop_reason = Some(StopReason::Aborted);
+    }
+
+    pub fn is_clean_end(&self) -> bool {
+        self.kind() == NodeKind::Turn
+            && self.status == NodeStatus::Complete
+            && self.stop_reason == Some(StopReason::Stop)
+    }
+}
+
+pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
+    if name == "bash"
+        && let Some(command) = arguments.get("command").and_then(Value::as_str)
+    {
+        return format!("bash {}", one_line(command, max));
+    }
+    name.to_string()
+}
+
+pub fn one_line(text: &str, max: usize) -> String {
+    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= max {
+        joined
+    } else {
+        let mut s: String = joined.chars().take(max.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolState {
+    Pending,
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ToolSummary {
+    pub label: String,
+    pub state: ToolState,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct NodeSummary {
+    pub id: NodeId,
+    pub parent_id: Option<NodeId>,
+    pub kind: NodeKind,
+    pub status: NodeStatus,
+    pub stop_reason: Option<StopReason>,
+    pub exchange_root_id: NodeId,
+    pub fork_kind: Option<ForkKind>,
+    pub created_at: i64,
+    pub label: String,
+    pub error: Option<String>,
+    pub tools: Vec<ToolSummary>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationState {
+    Running,
+    Done,
+    Error,
+    Aborted,
+    Interrupted,
+}
+
+impl GenerationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GenerationState::Running => "running",
+            GenerationState::Done => "done",
+            GenerationState::Error => "error",
+            GenerationState::Aborted => "aborted",
+            GenerationState::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<GenerationState> {
+        Some(match s {
+            "running" => GenerationState::Running,
+            "done" => GenerationState::Done,
+            "error" => GenerationState::Error,
+            "aborted" => GenerationState::Aborted,
+            "interrupted" => GenerationState::Interrupted,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Generation {
+    pub id: String,
+    pub root_user_id: NodeId,
+    pub leaf_node_id: NodeId,
+    pub state: GenerationState,
+    pub model: String,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub error: Option<String>,
+}

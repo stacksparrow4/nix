@@ -1,0 +1,112 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+
+pub struct Workspace {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+impl Workspace {
+    pub fn resolve(share_cwd: bool) -> Result<Workspace, String> {
+        let root = state_root()?.join("workspaces");
+
+        let (name, cwd) = if share_cwd {
+            let cwd = env::current_dir()
+                .and_then(|p| p.canonicalize())
+                .map_err(|e| format!("Failed to resolve the current directory: {e}"))?;
+            (cwd_workspace_name(&cwd), Some(cwd))
+        } else {
+            ("general".to_string(), None)
+        };
+
+        let workspace = Workspace {
+            dir: root.join(&name),
+            name,
+        };
+
+        workspace.ensure_dirs()?;
+
+        if let Some(cwd) = cwd {
+            fs::write(workspace.dir.join("cwd"), cwd.as_os_str().as_encoded_bytes())
+                .map_err(|e| format!("Failed to write workspace info: {e}"))?;
+        }
+
+        Ok(workspace)
+    }
+
+    fn ensure_dirs(&self) -> Result<(), String> {
+        for dir in [self.db_dir(), self.run_dir()] {
+            fs::create_dir_all(&dir)
+                .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn db_dir(&self) -> PathBuf {
+        self.dir.join("db")
+    }
+
+    pub fn run_dir(&self) -> PathBuf {
+        self.dir.join("run")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.run_dir().join("server.sock")
+    }
+
+    pub fn launch_lock(&self) -> PathBuf {
+        self.dir.join("launch.lock")
+    }
+
+    pub fn server_lock(&self) -> PathBuf {
+        self.dir.join("server.lock")
+    }
+
+    pub fn log_file(&self) -> PathBuf {
+        self.dir.join("server.log")
+    }
+
+    pub fn tools_log_file(&self) -> PathBuf {
+        self.dir.join("tools.log")
+    }
+}
+
+fn state_root() -> Result<PathBuf, String> {
+    let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => env::home_dir()
+            .ok_or("Could not find home directory")?
+            .join(".local/state"),
+    };
+    Ok(base.join("rai"))
+}
+
+fn cwd_workspace_name(cwd: &Path) -> String {
+    let hash = Sha256::digest(cwd.as_os_str().as_encoded_bytes());
+    let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+
+    let base: String = cwd
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+
+    if base.is_empty() {
+        format!("cwd-{hex}")
+    } else {
+        format!("cwd-{base}-{hex}")
+    }
+}

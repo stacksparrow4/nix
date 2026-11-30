@@ -1,0 +1,13 @@
+[package]
+name = "rai-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rai-ai.workspace = true
+rai-agent.workspace = true
+rai-protocol.workspace = true
+rai-tree.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
