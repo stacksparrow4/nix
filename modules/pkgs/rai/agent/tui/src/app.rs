@@ -12,6 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     conversation::Conversation,
     editor::Editor,
+    editor::ViMode,
     keymap::{Action, Key, Keymap, Mode, Resolved},
 };
 
@@ -525,13 +526,22 @@ impl App {
     }
 
     pub fn on_key(&mut self, ev: KeyEvent) {
+        if matches!(self.mode, Mode::Normal | Mode::Visual) && self.editor.has_pending() {
+            self.editor.normal_key(ev);
+            self.sync_mode();
+            return;
+        }
         let key = Key::from_event(ev);
         match self.keymap.resolve(self.mode, key) {
             Resolved::Action(action) => self.act(action),
             Resolved::Pending => {}
             Resolved::Unbound => match self.mode {
                 Mode::Insert => {
-                    self.editor.handle(ev);
+                    self.editor.insert_key(ev);
+                }
+                Mode::Normal | Mode::Visual => {
+                    self.editor.normal_key(ev);
+                    self.sync_mode();
                 }
                 Mode::Search => match ev.code {
                     KeyCode::Char(c) => self.search_input.push(c),
@@ -545,12 +555,40 @@ impl App {
         }
     }
 
+    fn sync_mode(&mut self) {
+        if matches!(self.mode, Mode::Insert | Mode::Normal | Mode::Visual) {
+            self.mode = match self.editor.mode() {
+                ViMode::Insert => Mode::Insert,
+                ViMode::Normal => Mode::Normal,
+                ViMode::Visual | ViMode::VLine => Mode::Visual,
+            };
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         self.keymap.reset();
         if mode == Mode::Tree && self.mode != Mode::Search {
             self.tree_sel = self.cursor_tree_item();
         }
+        match mode {
+            Mode::Insert if self.editor.mode() != ViMode::Insert => self.editor.enter_insert(),
+            Mode::Normal => self.editor.escape(),
+            _ => {}
+        }
         self.mode = mode;
+    }
+
+    fn scroll_by(&mut self, delta: isize) {
+        if delta < 0 {
+            self.follow = false;
+            self.conv.scroll = self.conv.scroll.saturating_sub(delta.unsigned_abs());
+            return;
+        }
+        let max = self.conv.lines.len().saturating_sub(self.conv_height);
+        self.conv.scroll = self.conv.scroll.saturating_add(delta as usize).min(max);
+        if self.conv.scroll == max {
+            self.bottom();
+        }
     }
 
     fn cursor_tree_item(&mut self) -> Option<NodeId> {
@@ -576,15 +614,17 @@ impl App {
                         cancel.cancel();
                     }
                     self.info("Aborting…");
-                } else if self.mode == Mode::Insert && !self.editor.is_empty() {
-                    self.editor.take();
+                } else if self.mode == Mode::Visual {
+                    self.set_mode(Mode::Normal);
+                } else if matches!(self.mode, Mode::Insert | Mode::Normal) && !self.editor.is_empty() {
+                    self.editor.clear();
+                    self.set_mode(Mode::Insert);
                 } else if self.mode == Mode::Search {
                     self.set_mode(Mode::Tree);
                 } else {
                     self.quit = true;
                 }
             }
-            Action::Quit => self.quit = true,
             Action::ToggleDetail => {
                 self.detailed = !self.detailed;
                 if !self.detailed
@@ -602,31 +642,19 @@ impl App {
             Action::ToInsert => self.set_mode(Mode::Insert),
             Action::ToNormal => self.set_mode(Mode::Normal),
             Action::ToTree => self.set_mode(Mode::Tree),
-            Action::Submit => self.submit(),
-            Action::NewLine => self.editor.insert("\n"),
-            Action::Down => self.conv.line += 1,
-            Action::Up => {
-                self.follow = false;
-                self.conv.line = self.conv.line.saturating_sub(1);
-            }
-            Action::HalfDown => self.conv.line += (self.conv_height / 2).max(1),
-            Action::HalfUp => {
-                self.follow = false;
-                self.conv.line = self.conv.line.saturating_sub((self.conv_height / 2).max(1));
-            }
-            Action::Top => {
-                self.follow = false;
-                self.conv.line = 0;
-            }
-            Action::Bottom => self.bottom(),
-            Action::YankLine => {
-                if let Some(line) = self.conv.lines.get(self.conv.line) {
-                    self.yank = Some(line.raw.clone());
-                    self.info("Yanked line");
+            Action::Submit => {
+                self.submit();
+                if self.mode == Mode::Normal && self.editor.is_empty() {
+                    self.set_mode(Mode::Insert);
                 }
             }
+            Action::NewLine => self.editor.insert("\n"),
+            Action::ScrollUp => self.scroll_by(-((self.conv_height / 2).max(1) as isize)),
+            Action::ScrollDown => self.scroll_by((self.conv_height / 2).max(1) as isize),
+            Action::LineUp => self.scroll_by(-1),
+            Action::LineDown => self.scroll_by(1),
             Action::YankMessage => {
-                if let Some(text) = self.conv.message_text(self.conv.line) {
+                if let Some(text) = self.conv.last_message() {
                     self.yank = Some(text);
                     self.info("Yanked message");
                 }
@@ -677,7 +705,7 @@ impl App {
     }
 
     fn bottom(&mut self) {
-        self.conv.line = usize::MAX;
+        self.conv.scroll = usize::MAX;
         let root = self.conv.nodes.last().map(|n| n.exchange_root_id.clone());
         let leaf = root.and_then(|root| {
             self.gens

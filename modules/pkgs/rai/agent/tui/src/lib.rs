@@ -5,6 +5,7 @@ mod keymap;
 mod text;
 mod tree;
 mod ui;
+mod vi;
 
 use std::{io::Write, sync::Arc, time::Duration};
 
@@ -12,10 +13,17 @@ use base64::prelude::*;
 use futures::StreamExt;
 use rai_client::{Connection, Incoming, Runner};
 use rai_protocol::Hello;
-use ratatui::crossterm::event::{Event as TermEvent, EventStream, KeyEventKind};
+use ratatui::crossterm::{
+    cursor::SetCursorStyle,
+    event::{Event as TermEvent, EventStream, KeyEventKind},
+    execute,
+};
 use tokio::sync::mpsc;
 
-use crate::app::{App, Local};
+use crate::{
+    app::{App, Local},
+    keymap::Mode,
+};
 
 const TICK: Duration = Duration::from_millis(250);
 
@@ -34,11 +42,23 @@ pub async fn run(
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(TICK);
     let mut exit_error: Option<String> = None;
+    let mut bar: Option<bool> = None;
 
     loop {
         if let Err(e) = terminal.draw(|f| ui::draw(f, &mut app)) {
             exit_error = Some(format!("Failed to draw: {e}"));
             break;
+        }
+
+        let want_bar = matches!(app.mode, Mode::Insert | Mode::Search);
+        if bar != Some(want_bar) {
+            let style = if want_bar {
+                SetCursorStyle::SteadyBar
+            } else {
+                SetCursorStyle::SteadyBlock
+            };
+            let _ = execute!(std::io::stdout(), style);
+            bar = Some(want_bar);
         }
 
         if let Some(text) = app.yank.take() {
@@ -83,6 +103,7 @@ pub async fn run(
         }
     }
 
+    let _ = execute!(std::io::stdout(), SetCursorStyle::DefaultUserShape);
     ratatui::restore();
 
     match exit_error {

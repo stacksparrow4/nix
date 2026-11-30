@@ -11,8 +11,6 @@ const TOOL_OUTPUT_LINES: usize = 12;
 
 pub struct ConvLine {
     pub line: Line<'static>,
-    pub raw: String,
-    pub node: Option<usize>,
 }
 
 #[derive(Default)]
@@ -23,7 +21,6 @@ pub struct Conversation {
     pub lines: Vec<ConvLine>,
     lines_key: Option<(u64, usize)>,
     pub scroll: usize,
-    pub line: usize,
     pub jump_bottom: bool,
 }
 
@@ -62,12 +59,10 @@ impl Conversation {
         self.lines_key = Some(key);
     }
 
-    pub fn message_text(&self, line: usize) -> Option<String> {
-        let idx = self.lines.get(line)?.node?;
-        let node = self.nodes.get(idx)?;
-        Some(match &node.body {
-            Body::User(u) => u.text.clone(),
-            Body::Turn(t) => t.text(),
+    pub fn last_message(&self) -> Option<String> {
+        self.nodes.iter().rev().find_map(|n| match &n.body {
+            Body::Turn(t) => Some(t.text()).filter(|s| !s.trim().is_empty()),
+            Body::User(_) => None,
         })
     }
 }
@@ -81,32 +76,26 @@ impl Builder {
     fn blank(&mut self) {
         self.lines.push(ConvLine {
             line: Line::default(),
-            raw: String::new(),
-            node: None,
         });
     }
 
-    fn header(&mut self, text: String, color: Color, node: usize) {
+    fn header(&mut self, text: String, color: Color) {
         self.lines.push(ConvLine {
             line: Line::from(Span::styled(
                 format!("▍ {text}"),
                 Style::default().fg(color).add_modifier(Modifier::BOLD),
             )),
-            raw: text,
-            node: Some(node),
         });
     }
 
-    fn text(&mut self, text: &str, prefix: &str, prefix_style: Style, style: Style, node: usize) {
+    fn text(&mut self, text: &str, prefix: &str, prefix_style: Style, style: Style) {
         let avail = self.width.saturating_sub(width(prefix)).max(1);
         for row in wrap(&sanitize(text), avail) {
             self.lines.push(ConvLine {
                 line: Line::from(vec![
                     Span::styled(prefix.to_string(), prefix_style),
-                    Span::styled(row.clone(), style),
+                    Span::styled(row, style),
                 ]),
-                raw: row,
-                node: Some(node),
             });
         }
     }
@@ -139,14 +128,14 @@ fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
                 if i > 0 {
                     b.blank();
                 }
-                b.header("You".to_string(), Color::Cyan, i);
-                b.text(&u.text, "  ", plain, plain, i);
+                b.header("You".to_string(), Color::Cyan);
+                b.text(&u.text, "  ", plain, plain);
             }
             Body::Turn(t) => {
                 let first = i == 0 || nodes[i - 1].kind() == NodeKind::User;
                 if first {
                     b.blank();
-                    b.header(t.model.clone(), Color::Magenta, i);
+                    b.header(t.model.clone(), Color::Magenta);
                 }
 
                 for block in &t.content {
@@ -158,13 +147,12 @@ fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
                                     "  ┊ ",
                                     dim,
                                     dim.add_modifier(Modifier::ITALIC),
-                                    i,
                                 );
                             }
                         }
                         AssistantBlock::Text { text } => {
                             if !text.trim().is_empty() {
-                                b.text(text.trim_matches('\n'), "  ", plain, plain, i);
+                                b.text(text.trim_matches('\n'), "  ", plain, plain);
                             }
                         }
                         AssistantBlock::ToolCall {
@@ -180,7 +168,6 @@ fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
                                 Style::default()
                                     .fg(Color::Yellow)
                                     .add_modifier(Modifier::BOLD),
-                                i,
                             );
                             match t.tool_results.get(id) {
                                 Some(result) => {
@@ -198,13 +185,12 @@ fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
                                             "    │ ",
                                             dim,
                                             dim.add_modifier(Modifier::ITALIC),
-                                            i,
                                         );
                                     }
-                                    b.text(&all[skip..].join("\n"), "    │ ", dim, style, i);
+                                    b.text(&all[skip..].join("\n"), "    │ ", dim, style);
                                 }
                                 None if node.status == NodeStatus::RunningTools => {
-                                    b.text("running…", "    ", dim, Style::default().fg(Color::Yellow), i)
+                                    b.text("running…", "    ", dim, Style::default().fg(Color::Yellow))
                                 }
                                 None => {}
                             }
@@ -218,13 +204,12 @@ fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
                         "  ",
                         plain,
                         Style::default().fg(Color::Red),
-                        i,
                     );
                 }
 
                 match node.status {
-                    NodeStatus::Streaming => b.text("▌", "  ", plain, Style::default().fg(Color::Yellow), i),
-                    NodeStatus::Aborted => b.text("◌ aborted", "  ", plain, Style::default().fg(Color::Yellow), i),
+                    NodeStatus::Streaming => b.text("▌", "  ", plain, Style::default().fg(Color::Yellow)),
+                    NodeStatus::Aborted => b.text("◌ aborted", "  ", plain, Style::default().fg(Color::Yellow)),
                     _ => {}
                 }
             }

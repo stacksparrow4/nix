@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum Mode {
     Insert,
     Normal,
+    Visual,
     Tree,
     Search,
 }
@@ -11,20 +12,16 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Abort,
-    Quit,
     ToggleDetail,
     ToInsert,
     ToNormal,
     ToTree,
     Submit,
     NewLine,
-    Down,
-    Up,
-    HalfDown,
-    HalfUp,
-    Top,
-    Bottom,
-    YankLine,
+    ScrollUp,
+    ScrollDown,
+    LineUp,
+    LineDown,
     YankMessage,
     TreeParent,
     TreeChild,
@@ -41,30 +38,27 @@ pub enum Action {
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Normal, Tree, Search];
+const ALL: &[Mode] = &[Insert, Normal, Visual, Tree, Search];
+const PROMPT: &[Mode] = &[Insert, Normal, Visual];
+const VI: &[Mode] = &[Normal, Visual];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (ALL, "<C-c>", Abort),
-    (&[Insert, Normal, Tree], "<C-o>", ToggleDetail),
+    (&[Insert, Normal, Visual, Tree], "<C-o>", ToggleDetail),
+    (&[Insert, Normal, Visual, Tree], "<PageUp>", ScrollUp),
+    (&[Insert, Normal, Visual, Tree], "<PageDown>", ScrollDown),
+    (PROMPT, "<C-x>", YankMessage),
+    (VI, "<C-u>", ScrollUp),
+    (VI, "<C-d>", ScrollDown),
+    (VI, "<C-y>", LineUp),
+    (VI, "<C-e>", LineDown),
     (&[Insert], "<Esc>", ToNormal),
     (&[Insert], "<CR>", Submit),
     (&[Insert], "<A-CR>", NewLine),
     (&[Insert], "<S-CR>", NewLine),
     (&[Insert], "<C-j>", NewLine),
-    (&[Normal], "i", ToInsert),
-    (&[Normal], "a", ToInsert),
     (&[Normal], "<Esc>", ToTree),
-    (&[Normal], "q", Quit),
-    (&[Normal], "j", Down),
-    (&[Normal], "<Down>", Down),
-    (&[Normal], "k", Up),
-    (&[Normal], "<Up>", Up),
-    (&[Normal], "<C-d>", HalfDown),
-    (&[Normal], "<C-u>", HalfUp),
-    (&[Normal], "gg", Top),
-    (&[Normal], "G", Bottom),
-    (&[Normal], "yy", YankLine),
-    (&[Normal], "Y", YankMessage),
+    (&[Normal], "<CR>", Submit),
     (&[Tree], "<Esc>", ToNormal),
     (&[Tree], "q", ToNormal),
     (&[Tree], "i", ToInsert),
@@ -140,6 +134,8 @@ fn parse(seq: &str) -> Vec<Key> {
                 "Down" => KeyCode::Down,
                 "Left" => KeyCode::Left,
                 "Right" => KeyCode::Right,
+                "PageUp" => KeyCode::PageUp,
+                "PageDown" => KeyCode::PageDown,
                 "Tab" => KeyCode::Tab,
                 "BS" => KeyCode::Backspace,
                 other => KeyCode::Char(other.chars().next().expect("empty key name")),

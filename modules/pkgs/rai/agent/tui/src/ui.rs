@@ -6,14 +6,16 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 
-use crate::{app::App, keymap::Mode, text::truncate};
+use crate::{app::App, editor::ViMode, keymap::Mode, text::truncate};
 
 const MAX_EDITOR_ROWS: usize = 8;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let inner_width = area.width.saturating_sub(2) as usize;
-    let (editor_rows, editor_cursor) = app.editor.layout(inner_width);
+    let (editor_rows, editor_cursor) = app
+        .editor
+        .layout(inner_width, Style::default().bg(Color::Indexed(238)));
     let editor_height = editor_rows.len().clamp(1, MAX_EDITOR_ROWS) as u16 + 2;
 
     let [main, editor, status] = Layout::vertical([
@@ -60,7 +62,7 @@ fn draw_conversation(f: &mut Frame, area: Rect, app: &mut App) {
         let msg = if app.conv.is_loading() {
             "loading…"
         } else {
-            "New conversation. Type a prompt and press Enter. Esc twice opens the tree."
+            "New conversation. Type a prompt and press Enter. Esc twice opens the tree. PageUp/PageDown (Ctrl-U/Ctrl-D in normal mode) scroll."
         };
         f.render_widget(
             Paragraph::new(Span::styled(msg, Style::default().fg(Color::DarkGray))),
@@ -72,36 +74,20 @@ fn draw_conversation(f: &mut Frame, area: Rect, app: &mut App) {
     app.conv.ensure_lines(area.width as usize);
     let total = app.conv.lines.len();
 
+    let max = total.saturating_sub(height);
     if app.follow || (app.conv.jump_bottom && !app.conv.is_loading()) {
-        app.conv.line = total.saturating_sub(1);
-        app.conv.scroll = total.saturating_sub(height);
+        app.conv.scroll = max;
         app.conv.jump_bottom = false;
     }
+    app.conv.scroll = app.conv.scroll.min(max);
 
-    app.conv.line = app.conv.line.min(total.saturating_sub(1));
-    if app.conv.line < app.conv.scroll {
-        app.conv.scroll = app.conv.line;
-    }
-    if app.conv.line >= app.conv.scroll + height {
-        app.conv.scroll = app.conv.line + 1 - height;
-    }
-    app.conv.scroll = app.conv.scroll.min(total.saturating_sub(1));
-
-    let highlight = app.mode == Mode::Normal;
     let lines: Vec<Line> = app
         .conv
         .lines
         .iter()
-        .enumerate()
         .skip(app.conv.scroll)
         .take(height)
-        .map(|(i, l)| {
-            if highlight && i == app.conv.line {
-                l.line.clone().style(Style::default().bg(Color::Rgb(40, 40, 52)))
-            } else {
-                l.line.clone()
-            }
-        })
+        .map(|l| l.line.clone())
         .collect();
 
     f.render_widget(Paragraph::new(lines), area);
@@ -111,7 +97,7 @@ fn draw_editor(
     f: &mut Frame,
     area: Rect,
     app: &App,
-    rows: Vec<String>,
+    rows: Vec<Line<'static>>,
     cursor: (usize, usize),
 ) {
     let title = match &app.cursor {
@@ -130,7 +116,8 @@ fn draw_editor(
         }
     };
 
-    let border = if app.mode == Mode::Insert {
+    let focused = matches!(app.mode, Mode::Insert | Mode::Normal | Mode::Visual);
+    let border = if focused {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
@@ -148,11 +135,10 @@ fn draw_editor(
         .into_iter()
         .skip(skip)
         .take(visible)
-        .map(Line::from)
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 
-    if app.mode == Mode::Insert {
+    if focused {
         f.set_cursor_position(Position::new(
             inner.x + cursor.1 as u16,
             inner.y + (cursor.0 - skip) as u16,
@@ -161,12 +147,21 @@ fn draw_editor(
 }
 
 fn draw_status(f: &mut Frame, area: Rect, app: &App) {
-    let (label, color) = match app.mode {
-        Mode::Insert => (" INSERT ", Color::Cyan),
-        Mode::Normal => (" NORMAL ", Color::Green),
-        Mode::Tree => (" TREE ", Color::Magenta),
-        Mode::Search => (" SEARCH ", Color::Yellow),
+    let (name, color) = match app.mode {
+        Mode::Insert => ("INSERT", Color::Cyan),
+        Mode::Normal => ("NORMAL", Color::Green),
+        Mode::Visual if app.editor.mode() == ViMode::VLine => ("VISUAL LINE", Color::LightBlue),
+        Mode::Visual => ("VISUAL", Color::LightBlue),
+        Mode::Tree => ("TREE", Color::Magenta),
+        Mode::Search => ("SEARCH", Color::Yellow),
     };
+    let pending = app.editor.pending();
+    let label = if matches!(app.mode, Mode::Normal | Mode::Visual) && !pending.is_empty() {
+        format!(" {name} {pending} ")
+    } else {
+        format!(" {name} ")
+    };
+    let label_width = crate::text::width(&label);
 
     let mut right = vec![];
     if app.active_generation().is_some() {
@@ -203,7 +198,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
         Span::raw(" "),
     ];
 
-    let budget = (area.width as usize).saturating_sub(label.len() + 1 + right_width + 1);
+    let budget = (area.width as usize).saturating_sub(label_width + 1 + right_width + 1);
     let middle = if app.mode == Mode::Search {
         Span::raw(truncate(&format!("/{}", app.search_input), budget))
     } else if let Some((msg, is_error)) = &app.message {
@@ -226,7 +221,7 @@ fn draw_status(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 
     if app.mode == Mode::Search {
-        let x = area.x + (label.len() + 2 + crate::text::width(&app.search_input)) as u16;
+        let x = area.x + (label_width + 2 + crate::text::width(&app.search_input)) as u16;
         f.set_cursor_position(Position::new(x.min(area.right().saturating_sub(1)), area.y));
     }
 }
