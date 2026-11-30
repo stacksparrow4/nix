@@ -17,6 +17,7 @@ use crate::{
 
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FRAME_MS: u128 = 80;
+const TOP_PADDING: usize = 2;
 
 fn spinner() -> &'static str {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -50,7 +51,8 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         expanded: app.expanded,
         thinking: app.show_thinking,
     };
-    let mut lines = app.conv.lines(view, &app.tool_started);
+    let mut lines = vec![String::new(); TOP_PADDING];
+    lines.extend(app.conv.lines(view, &app.tool_started));
 
     if app.busy() {
         lines.push(String::new());
@@ -67,6 +69,7 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
     let (rows, cursor) = app
         .editor
         .layout(width.saturating_sub(1), Style::default().bg(SELECTED_BG));
+    lines.push(String::new());
     lines.push(ansi(&Line::from(Span::styled("─".repeat(width), border)), width));
     let editor_top = lines.len();
     for row in rows {
