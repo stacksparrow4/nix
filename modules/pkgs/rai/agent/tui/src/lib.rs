@@ -1,9 +1,12 @@
 mod app;
 mod conversation;
 mod editor;
+mod graph;
 mod keymap;
+mod markdown;
+mod term;
 mod text;
-mod tree;
+mod theme;
 mod ui;
 mod vi;
 
@@ -17,15 +20,40 @@ use ratatui::crossterm::{
     cursor::SetCursorStyle,
     event::{Event as TermEvent, EventStream, KeyEventKind},
     execute,
+    terminal::{disable_raw_mode, enable_raw_mode},
 };
 use tokio::sync::mpsc;
 
 use crate::{
     app::{App, Local},
     keymap::Mode,
+    term::{Screen, ansi},
 };
 
-const TICK: Duration = Duration::from_millis(250);
+const BUSY_TICK: Duration = Duration::from_millis(80);
+const IDLE_TICK: Duration = Duration::from_secs(1);
+
+fn restore() {
+    let mut out = std::io::stdout();
+    if term::ALT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = out.write_all(b"\x1b[?1049l");
+    }
+    let _ = out.write_all(b"\x1b[?25h\x1b[?2026l");
+    let _ = execute!(out, SetCursorStyle::DefaultUserShape);
+    let _ = disable_raw_mode();
+}
+
+fn draw(screen: &mut Screen, app: &mut App) -> std::io::Result<()> {
+    let width = screen.width();
+    if app.in_graph() {
+        let (lines, cursor) = app.graph_lines(width, screen.height());
+        let lines = lines.iter().map(|l| ansi(l, width)).collect();
+        screen.draw_alt(lines, cursor)
+    } else {
+        let (lines, cursor) = ui::document(app, width);
+        screen.render(lines, cursor)
+    }
+}
 
 pub async fn run(
     conn: Arc<Connection>,
@@ -36,16 +64,28 @@ pub async fn run(
 ) -> Result<(), String> {
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
-    let mut terminal = ratatui::init();
+    enable_raw_mode().map_err(|e| format!("Failed to enable raw mode: {e}"))?;
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore();
+        hook(info);
+    }));
+    let mut screen = match Screen::new() {
+        Ok(s) => s,
+        Err(e) => {
+            restore();
+            return Err(format!("Failed to read terminal size: {e}"));
+        }
+    };
+
     let mut app = App::new(conn, runner, local_tx, label);
     app.on_hello(hello);
     let mut events = EventStream::new();
-    let mut tick = tokio::time::interval(TICK);
     let mut exit_error: Option<String> = None;
     let mut bar: Option<bool> = None;
 
     loop {
-        if let Err(e) = terminal.draw(|f| ui::draw(f, &mut app)) {
+        if let Err(e) = draw(&mut screen, &mut app) {
             exit_error = Some(format!("Failed to draw: {e}"));
             break;
         }
@@ -71,9 +111,12 @@ pub async fn run(
             break;
         }
 
+        let tick = if app.busy() { BUSY_TICK } else { IDLE_TICK };
+
         tokio::select! {
             ev = events.next() => match ev {
                 Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => app.on_key(key),
+                Some(Ok(TermEvent::Resize(w, h))) => screen.resize(w, h),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
                     exit_error = Some(format!("Terminal error: {e}"));
@@ -99,12 +142,12 @@ pub async fn run(
                 }
             },
             Some(msg) = local_rx.recv() => app.on_local(msg),
-            _ = tick.tick() => {}
+            _ = tokio::time::sleep(tick) => {}
         }
     }
 
-    let _ = execute!(std::io::stdout(), SetCursorStyle::DefaultUserShape);
-    ratatui::restore();
+    let _ = screen.finish();
+    restore();
 
     match exit_error {
         Some(e) => Err(e),

@@ -1,20 +1,31 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use rai_client::{CancellationToken, Connection, Incoming, Runner, Submitted};
 use rai_protocol::{Event, Hello, Request, Response};
-use rai_tree::{Generation, GenerationState, Node, NodeId, NodeKind, NodeSummary};
+use rai_tree::{AssistantBlock, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    conversation::Conversation,
+    conversation::{Conversation, running_tool},
     editor::Editor,
     editor::ViMode,
-    keymap::{Action, Key, Keymap, Mode, Resolved},
+    keymap::{Action, Keymap, Mode, Out},
 };
+
+const DOUBLE_PRESS: Duration = Duration::from_millis(500);
+
+struct TpsTrack {
+    root: NodeId,
+    first: HashMap<NodeId, Instant>,
+    done: HashSet<NodeId>,
+    output: u64,
+    ms: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CacheKey {
@@ -111,11 +122,19 @@ pub struct App {
     pub keymap: Keymap,
     pub mode: Mode,
     pub detailed: bool,
+    pub expanded: bool,
+    pub show_thinking: bool,
     pub cursor: Option<NodeId>,
     pub follow: bool,
     pub conv: Conversation,
     pub editor: Editor,
     pub tree_sel: Option<NodeId>,
+    pub graph_off: (isize, isize),
+    pub graph_msg: Option<(String, bool)>,
+    pub tool_started: HashMap<String, Instant>,
+    tps_track: Option<TpsTrack>,
+    pub tps: Option<String>,
+    last_ctrl_c: Option<Instant>,
     pub search_input: String,
     pub hits: Vec<NodeSummary>,
     pub hit_idx: usize,
@@ -125,10 +144,8 @@ pub struct App {
     pub workspace: String,
     pub model: String,
     pub label: String,
-    pub message: Option<(String, bool)>,
     pub quit: bool,
     pub yank: Option<String>,
-    pub conv_height: usize,
 }
 
 impl App {
@@ -147,11 +164,19 @@ impl App {
             keymap: Keymap::new(),
             mode: Mode::Insert,
             detailed: false,
+            expanded: false,
+            show_thinking: true,
             cursor: None,
             follow: false,
             conv: Conversation::default(),
             editor: Editor::default(),
             tree_sel: None,
+            graph_off: (0, 0),
+            graph_msg: None,
+            tool_started: HashMap::new(),
+            tps_track: None,
+            tps: None,
+            last_ctrl_c: None,
             search_input: String::new(),
             hits: vec![],
             hit_idx: 0,
@@ -161,10 +186,8 @@ impl App {
             workspace: String::new(),
             model: String::new(),
             label,
-            message: None,
             quit: false,
             yank: None,
-            conv_height: 10,
         }
     }
 
@@ -174,11 +197,67 @@ impl App {
     }
 
     fn info(&mut self, msg: impl Into<String>) {
-        self.message = Some((msg.into(), false));
+        let msg = msg.into();
+        if self.in_graph() {
+            self.graph_msg = Some((msg, false));
+        } else {
+            self.conv.notice(msg, false);
+        }
     }
 
     fn error(&mut self, msg: impl Into<String>) {
-        self.message = Some((msg.into(), true));
+        let msg = msg.into();
+        if self.in_graph() {
+            self.graph_msg = Some((msg.clone(), true));
+        }
+        self.conv.notice(msg, true);
+    }
+
+    pub fn in_graph(&self) -> bool {
+        matches!(self.mode, Mode::Graph | Mode::Search)
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.own.is_empty() || self.conv.nodes.last().is_some_and(|n| n.status.is_running())
+    }
+
+    fn track(&mut self, node: &Node) {
+        if let Some(call) = running_tool(node) {
+            self.tool_started.entry(call).or_insert_with(Instant::now);
+        }
+        let Some(track) = &mut self.tps_track else {
+            return;
+        };
+        let Some(turn) = node.turn() else {
+            return;
+        };
+        if node.exchange_root_id != track.root {
+            return;
+        }
+        let started = turn.content.iter().any(|b| match b {
+            AssistantBlock::Text { text } => !text.is_empty(),
+            AssistantBlock::Thinking { thinking, .. } => !thinking.is_empty(),
+            AssistantBlock::ToolCall { .. } => true,
+        });
+        if started {
+            track.first.entry(node.id.clone()).or_insert_with(Instant::now);
+        }
+        if node.status == NodeStatus::Streaming || track.done.contains(&node.id) {
+            return;
+        }
+        let (Some(first), Some(usage)) = (track.first.get(&node.id), &turn.usage) else {
+            return;
+        };
+        let ms = first.elapsed().as_millis() as u64;
+        if usage.output == 0 || ms == 0 {
+            return;
+        }
+        track.done.insert(node.id.clone());
+        track.output += usage.output;
+        track.ms += ms;
+        let tps = usage.output as f64 / (ms as f64 / 1000.0);
+        let avg = track.output as f64 / (track.ms as f64 / 1000.0);
+        self.tps = Some(format!("{tps:.1}tps ({avg:.1} avg)"));
     }
 
     fn request(&mut self, key: CacheKey) {
@@ -263,10 +342,6 @@ impl App {
         self.tree_children(parent.as_ref())
     }
 
-    pub fn active_generation(&self) -> Option<&Generation> {
-        self.gens.values().next()
-    }
-
     pub fn active_markers(&mut self) -> HashSet<NodeId> {
         let roots: Vec<NodeId> = self.gens.values().map(|g| g.root_user_id.clone()).collect();
         let mut set = HashSet::new();
@@ -279,7 +354,6 @@ impl App {
     }
 
     fn load_path(&mut self) {
-        self.conv.jump_bottom = true;
         match self.cursor.clone() {
             None => self.conv.set(None, vec![]),
             Some(id) => {
@@ -291,6 +365,9 @@ impl App {
 
     fn set_cursor(&mut self, cursor: Option<NodeId>, follow: bool) {
         self.follow = follow;
+        if self.cursor != cursor {
+            self.redraw_chat();
+        }
         if self.cursor != cursor || !self.conv.is_loaded_for(&cursor) {
             self.cursor = cursor;
             self.load_path();
@@ -349,6 +426,13 @@ impl App {
         if !self.finished_leaf.contains_key(&generation.id) {
             self.own.insert(generation.id.clone(), cancel);
         }
+        self.tps_track = Some(TpsTrack {
+            root: user.id.clone(),
+            first: HashMap::new(),
+            done: HashSet::new(),
+            output: 0,
+            ms: 0,
+        });
         self.cache.put(user.summary());
         let leaf = self
             .gens
@@ -362,7 +446,6 @@ impl App {
             nodes.push(user.clone());
             self.cursor = Some(user.id.clone());
             self.conv.set(Some(user.id), nodes);
-            self.conv.jump_bottom = true;
         } else {
             self.cursor = Some(leaf);
             self.load_path();
@@ -422,6 +505,7 @@ impl App {
             (Pending::Path(id), Ok(Response::Path(nodes))) => {
                 for n in &nodes {
                     self.cache.put(n.summary());
+                    self.track(n);
                 }
                 if self.cursor.as_ref() == Some(&id) {
                     self.conv.set(Some(id), nodes);
@@ -454,6 +538,7 @@ impl App {
             Event::NodeCreated(node) => self.on_created(node),
             Event::NodeUpdated(node) => {
                 self.cache.put(node.summary());
+                self.track(&node);
                 self.conv.update(node);
             }
             Event::GenerationStarted(g) => {
@@ -463,12 +548,16 @@ impl App {
                 self.gens.remove(&g.id);
                 self.own.remove(&g.id);
                 self.finished_leaf.insert(g.id.clone(), g.leaf_node_id.clone());
-                match g.state {
-                    GenerationState::Error => {
-                        self.error(g.error.unwrap_or_else(|| "Generation failed".to_string()))
+                if g.state == GenerationState::Error {
+                    let error = g.error.unwrap_or_else(|| "Generation failed".to_string());
+                    let shown = self
+                        .conv
+                        .nodes
+                        .iter()
+                        .any(|n| n.turn().and_then(|t| t.error.as_ref()) == Some(&error));
+                    if !shown {
+                        self.error(error);
                     }
-                    GenerationState::Aborted => self.info("Generation aborted"),
-                    _ => {}
                 }
             }
             Event::Resync => {
@@ -512,6 +601,7 @@ impl App {
         }
 
         self.cache.put(node.summary());
+        self.track(&node);
 
         if self.follow && node.kind() == NodeKind::Turn && node.parent_id == self.cursor {
             self.cursor = Some(node.id.clone());
@@ -526,32 +616,39 @@ impl App {
     }
 
     pub fn on_key(&mut self, ev: KeyEvent) {
-        if matches!(self.mode, Mode::Normal | Mode::Visual) && self.editor.has_pending() {
+        if matches!(self.mode, Mode::Normal | Mode::Visual)
+            && self.editor.has_pending()
+            && !self.keymap.has_pending()
+        {
             self.editor.normal_key(ev);
             self.sync_mode();
             return;
         }
-        let key = Key::from_event(ev);
-        match self.keymap.resolve(self.mode, key) {
-            Resolved::Action(action) => self.act(action),
-            Resolved::Pending => {}
-            Resolved::Unbound => match self.mode {
-                Mode::Insert => {
-                    self.editor.insert_key(ev);
+        for out in self.keymap.feed(self.mode, ev) {
+            match out {
+                Out::Action(action) => self.act(action, ev),
+                Out::Key(key) => self.unbound(key),
+            }
+        }
+    }
+
+    fn unbound(&mut self, ev: KeyEvent) {
+        match self.mode {
+            Mode::Insert => {
+                self.editor.insert_key(ev);
+            }
+            Mode::Normal | Mode::Visual => {
+                self.editor.normal_key(ev);
+                self.sync_mode();
+            }
+            Mode::Search => match ev.code {
+                KeyCode::Char(c) => self.search_input.push(c),
+                KeyCode::Backspace => {
+                    self.search_input.pop();
                 }
-                Mode::Normal | Mode::Visual => {
-                    self.editor.normal_key(ev);
-                    self.sync_mode();
-                }
-                Mode::Search => match ev.code {
-                    KeyCode::Char(c) => self.search_input.push(c),
-                    KeyCode::Backspace => {
-                        self.search_input.pop();
-                    }
-                    _ => {}
-                },
                 _ => {}
             },
+            Mode::Graph => {}
         }
     }
 
@@ -567,8 +664,10 @@ impl App {
 
     fn set_mode(&mut self, mode: Mode) {
         self.keymap.reset();
-        if mode == Mode::Tree && self.mode != Mode::Search {
+        if mode == Mode::Graph && self.mode != Mode::Search {
             self.tree_sel = self.cursor_tree_item();
+            self.graph_off = (0, 0);
+            self.graph_msg = None;
         }
         match mode {
             Mode::Insert if self.editor.mode() != ViMode::Insert => self.editor.enter_insert(),
@@ -576,19 +675,6 @@ impl App {
             _ => {}
         }
         self.mode = mode;
-    }
-
-    fn scroll_by(&mut self, delta: isize) {
-        if delta < 0 {
-            self.follow = false;
-            self.conv.scroll = self.conv.scroll.saturating_sub(delta.unsigned_abs());
-            return;
-        }
-        let max = self.conv.lines.len().saturating_sub(self.conv_height);
-        self.conv.scroll = self.conv.scroll.saturating_add(delta as usize).min(max);
-        if self.conv.scroll == max {
-            self.bottom();
-        }
     }
 
     fn cursor_tree_item(&mut self) -> Option<NodeId> {
@@ -606,24 +692,61 @@ impl App {
         Some(root.unwrap_or(cursor))
     }
 
-    fn act(&mut self, action: Action) {
+    fn abort(&mut self) {
+        if !self.own.is_empty() {
+            for cancel in self.own.values() {
+                cancel.cancel();
+            }
+            self.last_ctrl_c = None;
+            return;
+        }
+        let now = Instant::now();
+        if self.last_ctrl_c.is_some_and(|t| now.duration_since(t) < DOUBLE_PRESS) {
+            self.quit = true;
+            return;
+        }
+        self.last_ctrl_c = Some(now);
+        match self.mode {
+            Mode::Insert | Mode::Normal | Mode::Visual => {
+                self.editor.clear();
+                self.set_mode(Mode::Insert);
+            }
+            Mode::Search => self.set_mode(Mode::Graph),
+            Mode::Graph => {}
+        }
+    }
+
+    fn redraw_chat(&mut self) {
+        self.conv.notices.clear();
+    }
+
+    fn act(&mut self, action: Action, ev: KeyEvent) {
         match action {
-            Action::Abort => {
-                if !self.own.is_empty() {
-                    for cancel in self.own.values() {
-                        cancel.cancel();
-                    }
-                    self.info("Aborting…");
-                } else if self.mode == Mode::Visual {
-                    self.set_mode(Mode::Normal);
-                } else if matches!(self.mode, Mode::Insert | Mode::Normal) && !self.editor.is_empty() {
-                    self.editor.clear();
-                    self.set_mode(Mode::Insert);
-                } else if self.mode == Mode::Search {
-                    self.set_mode(Mode::Tree);
-                } else {
+            Action::Abort => self.abort(),
+            Action::Exit => {
+                if self.editor.is_empty() {
                     self.quit = true;
+                } else {
+                    self.unbound(ev);
                 }
+            }
+            Action::Interrupt => {
+                for cancel in self.own.values() {
+                    cancel.cancel();
+                }
+            }
+            Action::ToggleTools => {
+                self.expanded = !self.expanded;
+                self.redraw_chat();
+            }
+            Action::ToggleThinking => {
+                self.show_thinking = !self.show_thinking;
+                self.redraw_chat();
+                self.info(if self.show_thinking {
+                    "Thinking blocks: visible"
+                } else {
+                    "Thinking blocks: hidden"
+                });
             }
             Action::ToggleDetail => {
                 self.detailed = !self.detailed;
@@ -633,15 +756,12 @@ impl App {
                 {
                     self.tree_sel = Some(s.exchange_root_id.clone());
                 }
-                self.info(if self.detailed {
-                    "Detailed view"
-                } else {
-                    "Compact view"
-                });
+                self.graph_off = (0, 0);
+                self.graph_msg = None;
             }
-            Action::ToInsert => self.set_mode(Mode::Insert),
             Action::ToNormal => self.set_mode(Mode::Normal),
-            Action::ToTree => self.set_mode(Mode::Tree),
+            Action::OpenGraph => self.set_mode(Mode::Graph),
+            Action::CloseGraph => self.set_mode(Mode::Normal),
             Action::Submit => {
                 self.submit();
                 if self.mode == Mode::Normal && self.editor.is_empty() {
@@ -649,46 +769,35 @@ impl App {
                 }
             }
             Action::NewLine => self.editor.insert("\n"),
-            Action::ScrollUp => self.scroll_by(-((self.conv_height / 2).max(1) as isize)),
-            Action::ScrollDown => self.scroll_by((self.conv_height / 2).max(1) as isize),
-            Action::LineUp => self.scroll_by(-1),
-            Action::LineDown => self.scroll_by(1),
             Action::YankMessage => {
                 if let Some(text) = self.conv.last_message() {
                     self.yank = Some(text);
                     self.info("Yanked message");
                 }
             }
-            Action::TreeParent => {
+            Action::GraphParent => {
                 if let Some(sel) = self.tree_sel.clone()
                     && let Some(Some(parent)) = self.tree_parent(&sel)
                 {
                     self.tree_sel = Some(parent);
                 }
             }
-            Action::TreeChild => {
-                let sel = self.tree_sel.clone();
-                if let Some(children) = self.tree_children(sel.as_ref())
-                    && let Some(first) = children.first()
-                {
-                    self.tree_sel = Some(first.clone());
-                }
-            }
-            Action::TreeNext => self.move_sibling(1),
-            Action::TreePrev => self.move_sibling(-1),
-            Action::TreeEnter => self.tree_enter(),
+            Action::GraphChild => self.graph_child(),
+            Action::GraphNext => self.move_sibling(1),
+            Action::GraphPrev => self.move_sibling(-1),
+            Action::GraphEnter => self.tree_enter(),
             Action::StartSearch => {
                 self.search_input.clear();
                 self.set_mode(Mode::Search);
             }
             Action::RunSearch => {
                 let query = self.search_input.trim().to_string();
-                self.set_mode(Mode::Tree);
+                self.set_mode(Mode::Graph);
                 if !query.is_empty() {
                     self.send(Request::Search { query }, Pending::Search);
                 }
             }
-            Action::CancelSearch => self.set_mode(Mode::Tree),
+            Action::CancelSearch => self.set_mode(Mode::Graph),
             Action::SearchNext => {
                 if !self.hits.is_empty() {
                     self.hit_idx = (self.hit_idx + 1) % self.hits.len();
@@ -701,27 +810,6 @@ impl App {
                     self.jump_to_hit();
                 }
             }
-        }
-    }
-
-    fn bottom(&mut self) {
-        self.conv.scroll = usize::MAX;
-        let root = self.conv.nodes.last().map(|n| n.exchange_root_id.clone());
-        let leaf = root.and_then(|root| {
-            self.gens
-                .values()
-                .find(|g| g.root_user_id == root)
-                .map(|g| g.leaf_node_id.clone())
-        });
-        if let Some(leaf) = leaf {
-            self.set_cursor(Some(leaf), true);
-        } else if self
-            .conv
-            .nodes
-            .last()
-            .is_some_and(|n| n.status.is_running())
-        {
-            self.follow = true;
         }
     }
 
@@ -825,6 +913,5 @@ impl App {
             let result = runner.submit(parent, text.clone()).await;
             let _ = local.send(Local::Submitted { text, result });
         });
-        self.message = None;
     }
 }

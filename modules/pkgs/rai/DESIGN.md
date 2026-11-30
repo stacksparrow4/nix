@@ -33,6 +33,13 @@ Pi-inspired Rust coding agent. Read before changing architecture.
 - On client disconnect the server aborts that connection's running nodes and generations (same as `Store::recover`).
 - Sandbox label and system prompt are not stored in the tree.
 
+## TUI
+- Pi look: moonfly colours (`tui/src/theme.rs`), markdown via `pulldown-cmark`, code highlighting via `syntect` (`regex-fancy`, no oniguruma).
+- Inline, not alternate screen: chat goes to the terminal scrollback. `term::Screen` diffs the whole document (chat, spinner, editor, footer) and rewrites from the first changed line; if that line has scrolled off, it clears screen and scrollback and reprints. Branch switches and Ctrl-T/Ctrl-O rely on this.
+- The tree is a full-screen graph (radare2 `VV` style) on the alternate screen, opened with `<space><space>` in normal mode. Compact: one box per exchange. Detailed: one box per node.
+- Status messages are chat notices, not stored in the tree, and dropped on redraw.
+- Tool durations are stored in `ToolResult.duration_ms` by the agent loop. Running tools show client-side elapsed time.
+
 ## Non-obvious choices (do not "simplify")
 - Two locks: supervisor holds `server.lock` (passed as fd 3) for its lifetime; `launch.lock` serialises launchers.
 - Launcher holds a connection to the server until its client exits, to prevent the server exiting before the client connects. It reads only the first byte (`hello`) and discards the rest.
@@ -58,5 +65,5 @@ Sessions, compaction, branch summaries, labels, extensions, server-side tool exe
 - Flags: `--vm --remote --local --agents --notes --bare --search --system --allow-testing`, with their prompt variants.
 - Client options: initial prompt, headless/RPC (must run the agent loop and tools too).
 - Providers, model selection, thinking level (client-held, apply to the next prompt).
-- Usage/cost display, split panes.
+- Cost display, context window, thinking level colours for the editor border.
 - Port pi extensions: ask-mode, goal, brave-search, notify, subagent, btw, footer, cache-warming, openrouter.

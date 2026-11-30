@@ -38,6 +38,7 @@ fn error(content: impl Into<String>) -> ToolResult {
     ToolResult {
         content: content.into(),
         is_error: true,
+        duration_ms: None,
     }
 }
 
@@ -105,6 +106,7 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
         result: ToolResult {
             content: body,
             is_error,
+            duration_ms: None,
         },
         aborted,
     }

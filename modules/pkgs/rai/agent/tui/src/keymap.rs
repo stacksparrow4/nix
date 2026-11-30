@@ -5,29 +5,29 @@ pub enum Mode {
     Insert,
     Normal,
     Visual,
-    Tree,
+    Graph,
     Search,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Abort,
+    Exit,
+    Interrupt,
+    ToggleTools,
+    ToggleThinking,
     ToggleDetail,
-    ToInsert,
     ToNormal,
-    ToTree,
+    OpenGraph,
+    CloseGraph,
     Submit,
     NewLine,
-    ScrollUp,
-    ScrollDown,
-    LineUp,
-    LineDown,
     YankMessage,
-    TreeParent,
-    TreeChild,
-    TreeNext,
-    TreePrev,
-    TreeEnter,
+    GraphParent,
+    GraphChild,
+    GraphNext,
+    GraphPrev,
+    GraphEnter,
     StartSearch,
     SearchNext,
     SearchPrev,
@@ -38,42 +38,34 @@ pub enum Action {
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Normal, Visual, Tree, Search];
+const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search];
 const PROMPT: &[Mode] = &[Insert, Normal, Visual];
-const VI: &[Mode] = &[Normal, Visual];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (ALL, "<C-c>", Abort),
-    (&[Insert, Normal, Visual, Tree], "<C-o>", ToggleDetail),
-    (&[Insert, Normal, Visual, Tree], "<PageUp>", ScrollUp),
-    (&[Insert, Normal, Visual, Tree], "<PageDown>", ScrollDown),
+    (PROMPT, "<C-d>", Exit),
+    (PROMPT, "<C-o>", ToggleTools),
+    (PROMPT, "<C-t>", ToggleThinking),
     (PROMPT, "<C-x>", YankMessage),
-    (VI, "<C-u>", ScrollUp),
-    (VI, "<C-d>", ScrollDown),
-    (VI, "<C-y>", LineUp),
-    (VI, "<C-e>", LineDown),
     (&[Insert], "<Esc>", ToNormal),
     (&[Insert], "<CR>", Submit),
     (&[Insert], "<A-CR>", NewLine),
     (&[Insert], "<S-CR>", NewLine),
     (&[Insert], "<C-j>", NewLine),
-    (&[Normal], "<Esc>", ToTree),
+    (&[Normal], "<Esc>", Interrupt),
+    (&[Normal], "  ", OpenGraph),
     (&[Normal], "<CR>", Submit),
-    (&[Tree], "<Esc>", ToNormal),
-    (&[Tree], "q", ToNormal),
-    (&[Tree], "i", ToInsert),
-    (&[Tree], "h", TreeParent),
-    (&[Tree], "<Left>", TreeParent),
-    (&[Tree], "l", TreeChild),
-    (&[Tree], "<Right>", TreeChild),
-    (&[Tree], "j", TreeNext),
-    (&[Tree], "<Down>", TreeNext),
-    (&[Tree], "k", TreePrev),
-    (&[Tree], "<Up>", TreePrev),
-    (&[Tree], "<CR>", TreeEnter),
-    (&[Tree], "/", StartSearch),
-    (&[Tree], "n", SearchNext),
-    (&[Tree], "N", SearchPrev),
+    (&[Graph], "<Esc>", CloseGraph),
+    (&[Graph], "q", CloseGraph),
+    (&[Graph], "<C-o>", ToggleDetail),
+    (&[Graph], "h", GraphPrev),
+    (&[Graph], "l", GraphNext),
+    (&[Graph], "j", GraphChild),
+    (&[Graph], "k", GraphParent),
+    (&[Graph], "<CR>", GraphEnter),
+    (&[Graph], "/", StartSearch),
+    (&[Graph], "n", SearchNext),
+    (&[Graph], "N", SearchPrev),
     (&[Search], "<Esc>", CancelSearch),
     (&[Search], "<CR>", RunSearch),
 ];
@@ -153,15 +145,14 @@ fn parse(seq: &str) -> Vec<Key> {
     keys
 }
 
-pub enum Resolved {
+pub enum Out {
     Action(Action),
-    Pending,
-    Unbound,
+    Key(KeyEvent),
 }
 
 pub struct Keymap {
     bindings: Vec<(Vec<Mode>, Vec<Key>, Action)>,
-    pending: Vec<Key>,
+    pending: Vec<KeyEvent>,
 }
 
 impl Keymap {
@@ -179,31 +170,38 @@ impl Keymap {
         self.pending.clear();
     }
 
-    pub fn resolve(&mut self, mode: Mode, key: Key) -> Resolved {
-        self.pending.push(key);
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn feed(&mut self, mode: Mode, ev: KeyEvent) -> Vec<Out> {
+        self.pending.push(ev);
+        let keys: Vec<Key> = self.pending.iter().map(|e| Key::from_event(*e)).collect();
 
         let mut prefix = false;
         for (modes, seq, action) in &self.bindings {
             if !modes.contains(&mode) {
                 continue;
             }
-            if *seq == self.pending {
+            if *seq == keys {
                 self.pending.clear();
-                return Resolved::Action(*action);
+                return vec![Out::Action(*action)];
             }
-            if seq.starts_with(&self.pending) {
+            if seq.starts_with(&keys) {
                 prefix = true;
             }
         }
-
         if prefix {
-            return Resolved::Pending;
+            return vec![];
         }
 
-        let keys = std::mem::take(&mut self.pending);
-        if keys.len() > 1 {
-            return self.resolve(mode, key);
+        let mut events = std::mem::take(&mut self.pending);
+        let last = events.pop().expect("pending key");
+        if events.is_empty() {
+            return vec![Out::Key(last)];
         }
-        Resolved::Unbound
+        let mut out: Vec<Out> = events.into_iter().map(Out::Key).collect();
+        out.extend(self.feed(mode, last));
+        out
     }
 }

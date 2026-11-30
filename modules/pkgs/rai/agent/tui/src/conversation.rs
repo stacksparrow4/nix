@@ -1,34 +1,55 @@
-use rai_tree::{AssistantBlock, Body, Node, NodeId, NodeKind, NodeStatus};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use rai_tree::{AssistantBlock, Body, Node, NodeId, NodeStatus, StopReason, TurnPayload};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use serde_json::Value;
 
-use crate::text::{sanitize, width, wrap};
+use crate::{
+    markdown,
+    term::ansi,
+    text::{sanitize, wrap_styled},
+    theme::*,
+};
 
-const TOOL_OUTPUT_LINES: usize = 12;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct View {
+    pub width: usize,
+    pub expanded: bool,
+    pub thinking: bool,
+}
 
-pub struct ConvLine {
-    pub line: Line<'static>,
+pub struct Notice {
+    pub at: usize,
+    pub text: String,
+    pub error: bool,
+}
+
+struct Cached {
+    node: Node,
+    view: View,
+    lead: bool,
+    lines: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct Conversation {
     pub nodes: Vec<Node>,
     loaded: Option<Option<NodeId>>,
-    version: u64,
-    pub lines: Vec<ConvLine>,
-    lines_key: Option<(u64, usize)>,
-    pub scroll: usize,
-    pub jump_bottom: bool,
+    cache: HashMap<NodeId, Cached>,
+    pub notices: Vec<Notice>,
 }
 
 impl Conversation {
     pub fn set(&mut self, cursor: Option<NodeId>, nodes: Vec<Node>) {
         self.nodes = nodes;
         self.loaded = Some(cursor);
-        self.version += 1;
+        self.cache.retain(|id, _| self.nodes.iter().any(|n| &n.id == id));
     }
 
     pub fn loading_for(&mut self, _cursor: Option<NodeId>) {
@@ -39,24 +60,10 @@ impl Conversation {
         self.loaded.as_ref() == Some(cursor)
     }
 
-    pub fn is_loading(&self) -> bool {
-        self.loaded.is_none()
-    }
-
     pub fn update(&mut self, node: Node) {
         if let Some(existing) = self.nodes.iter_mut().find(|n| n.id == node.id) {
             *existing = node;
-            self.version += 1;
         }
-    }
-
-    pub fn ensure_lines(&mut self, width: usize) {
-        let key = (self.version, width);
-        if self.lines_key == Some(key) {
-            return;
-        }
-        self.lines = build(&self.nodes, width);
-        self.lines_key = Some(key);
     }
 
     pub fn last_message(&self) -> Option<String> {
@@ -65,156 +72,275 @@ impl Conversation {
             Body::User(_) => None,
         })
     }
-}
 
-struct Builder {
-    lines: Vec<ConvLine>,
-    width: usize,
-}
-
-impl Builder {
-    fn blank(&mut self) {
-        self.lines.push(ConvLine {
-            line: Line::default(),
-        });
+    pub fn notice(&mut self, text: String, error: bool) {
+        let at = self.nodes.len();
+        if !error
+            && let Some(last) = self.notices.last_mut()
+            && last.at == at
+            && !last.error
+        {
+            last.text = text;
+            return;
+        }
+        self.notices.push(Notice { at, text, error });
     }
 
-    fn header(&mut self, text: String, color: Color) {
-        self.lines.push(ConvLine {
-            line: Line::from(Span::styled(
-                format!("▍ {text}"),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )),
-        });
+    pub fn lines(&mut self, view: View, started: &HashMap<String, Instant>) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut notices = self.notices.iter().peekable();
+        let push_notices = |out: &mut Vec<String>, at: usize, notices: &mut std::iter::Peekable<std::slice::Iter<Notice>>| {
+            while let Some(n) = notices.next_if(|n| n.at <= at) {
+                out.push(String::new());
+                let (text, style) = if n.error {
+                    (format!("Error: {}", n.text), fg(ERROR))
+                } else {
+                    (n.text.clone(), fg(DIM))
+                };
+                for row in wrap_styled(&[Span::styled(sanitize(&text), style)], view.width.saturating_sub(2)) {
+                    let mut spans = vec![Span::raw(" ")];
+                    spans.extend(row.spans);
+                    out.push(ansi(&Line::from(spans), view.width));
+                }
+            }
+        };
+        push_notices(&mut out, 0, &mut notices);
+        for (i, node) in self.nodes.iter().enumerate() {
+            let lead = !out.is_empty();
+            let live = has_running_tool(node) && view.expanded;
+            let hit = self
+                .cache
+                .get(&node.id)
+                .filter(|c| !live && c.view == view && c.lead == lead && c.node == *node);
+            match hit {
+                Some(c) => out.extend(c.lines.iter().cloned()),
+                None => {
+                    let lines: Vec<String> = render_node(node, lead, view, started)
+                        .iter()
+                        .map(|l| ansi(l, view.width))
+                        .collect();
+                    out.extend(lines.iter().cloned());
+                    self.cache.insert(
+                        node.id.clone(),
+                        Cached {
+                            node: node.clone(),
+                            view,
+                            lead,
+                            lines,
+                        },
+                    );
+                }
+            }
+            push_notices(&mut out, i + 1, &mut notices);
+        }
+        push_notices(&mut out, usize::MAX, &mut notices);
+        out
     }
+}
 
-    fn text(&mut self, text: &str, prefix: &str, prefix_style: Style, style: Style) {
-        let avail = self.width.saturating_sub(width(prefix)).max(1);
-        for row in wrap(&sanitize(text), avail) {
-            self.lines.push(ConvLine {
-                line: Line::from(vec![
-                    Span::styled(prefix.to_string(), prefix_style),
-                    Span::styled(row, style),
-                ]),
-            });
+fn has_running_tool(node: &Node) -> bool {
+    node.status == NodeStatus::RunningTools
+}
+
+pub fn running_tool(node: &Node) -> Option<String> {
+    if node.status != NodeStatus::RunningTools {
+        return None;
+    }
+    let t = node.turn()?;
+    t.tool_calls()
+        .iter()
+        .find(|c| !t.tool_results.contains_key(c.id))
+        .map(|c| c.id.to_string())
+}
+
+fn padded(spans: Vec<Span<'static>>, width: usize, bg: Option<Color>) -> Line<'static> {
+    let used: usize = spans.iter().map(|s| crate::text::width(&s.content)).sum();
+    let mut all = vec![Span::raw(" ")];
+    all.extend(spans);
+    if bg.is_some() {
+        all.push(Span::raw(" ".repeat(width.saturating_sub(used + 1))));
+    }
+    let mut line = Line::from(all);
+    if let Some(bg) = bg {
+        line.style = Style::default().bg(bg);
+    }
+    line
+}
+
+fn block(lines: Vec<Line<'static>>, width: usize, bg: Option<Color>) -> Vec<Line<'static>> {
+    lines.into_iter().map(|l| padded(l.spans, width, bg)).collect()
+}
+
+fn blank_bg(width: usize, bg: Color) -> Line<'static> {
+    Line::from(Span::raw(" ".repeat(width))).style(Style::default().bg(bg))
+}
+
+fn render_node(node: &Node, lead: bool, view: View, started: &HashMap<String, Instant>) -> Vec<Line<'static>> {
+    let inner = view.width.saturating_sub(2).max(1);
+    match &node.body {
+        Body::User(u) => {
+            let mut out = vec![];
+            if lead {
+                out.push(Line::default());
+            }
+            out.push(blank_bg(view.width, USER_MESSAGE_BG));
+            let md = markdown::render(u.text.trim(), inner, fg(USER_MESSAGE_TEXT));
+            out.extend(block(md, view.width, Some(USER_MESSAGE_BG)));
+            out.push(blank_bg(view.width, USER_MESSAGE_BG));
+            out
+        }
+        Body::Turn(t) => render_turn(node, t, view, started),
+    }
+}
+
+fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<String, Instant>) -> Vec<Line<'static>> {
+    let inner = view.width.saturating_sub(2).max(1);
+    let mut out = vec![];
+    let mut need_spacer = true;
+    let blocks = &t.content;
+    let mut i = 0;
+    while i < blocks.len() {
+        match &blocks[i] {
+            AssistantBlock::Text { text } => {
+                i += 1;
+                let text = text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                if need_spacer {
+                    out.push(Line::default());
+                    need_spacer = false;
+                }
+                out.extend(block(markdown::render(text, inner, fg(TEXT)), view.width, None));
+            }
+            AssistantBlock::Thinking { .. } => {
+                let mut run = vec![];
+                while let Some(AssistantBlock::Thinking { thinking, .. }) = blocks.get(i) {
+                    if !thinking.trim().is_empty() {
+                        run.push(thinking.trim());
+                    }
+                    i += 1;
+                }
+                if run.is_empty() {
+                    continue;
+                }
+                if need_spacer {
+                    out.push(Line::default());
+                }
+                let style = fg(THINKING_TEXT).add_modifier(Modifier::ITALIC);
+                if view.thinking {
+                    out.extend(block(markdown::render(&run.join("\n\n"), inner, style), view.width, None));
+                } else {
+                    out.push(padded(vec![Span::styled("Thinking...", style)], view.width, None));
+                }
+                need_spacer = true;
+            }
+            AssistantBlock::ToolCall { id, name, arguments } => {
+                i += 1;
+                out.push(Line::default());
+                out.extend(tool_box(node, t, id, name, arguments, view, started));
+            }
         }
     }
+
+    let has_tools = !t.tool_calls().is_empty();
+    let error_line = |out: &mut Vec<Line<'static>>, text: String| {
+        out.push(Line::default());
+        for row in wrap_styled(&[Span::styled(sanitize(&text), fg(ERROR))], inner) {
+            out.push(padded(row.spans, view.width, None));
+        }
+    };
+    if node.stop_reason == Some(StopReason::Length) {
+        error_line(&mut out, "Response was truncated before completion.".to_string());
+    } else if let Some(error) = &t.error {
+        error_line(&mut out, format!("Error: {error}"));
+    } else if !has_tools && node.status == NodeStatus::Aborted {
+        error_line(&mut out, "Operation aborted".to_string());
+    } else if !has_tools && node.status == NodeStatus::Error {
+        error_line(&mut out, "Error: Unknown error".to_string());
+    }
+    out
 }
 
-fn tool_call_label(name: &str, arguments: &Value) -> String {
+pub fn duration(ms: u64) -> String {
+    let seconds = ms as f64 / 1000.0;
+    if seconds < 60.0 {
+        return format!("{seconds:.1}s");
+    }
+    let total = ms / 1000;
+    let (m, s) = (total / 60, total % 60);
+    if m < 60 {
+        return format!("{m}m {s}s");
+    }
+    format!("{}h {}m {s}s", m / 60, m % 60)
+}
+
+fn tool_title(name: &str, arguments: &Value) -> Vec<Span<'static>> {
+    let title = bold(TOOL_TITLE);
     if name == "bash"
         && let Some(command) = arguments.get("command").and_then(Value::as_str)
     {
-        return format!("$ {command}");
+        let mut spans = vec![Span::styled(format!("$ {}", sanitize(command)), title)];
+        if let Some(timeout) = arguments.get("timeout").and_then(Value::as_f64) {
+            spans.push(Span::styled(format!(" (timeout {timeout}s)"), fg(MUTED)));
+        }
+        return spans;
     }
-    match arguments {
-        Value::String(raw) => format!("{name} {raw}"),
-        other => format!("{name} {other}"),
-    }
+    let args = match arguments {
+        Value::String(raw) => raw.clone(),
+        other => other.to_string(),
+    };
+    vec![Span::styled(sanitize(&format!("{name} {args}")), title)]
 }
 
-fn build(nodes: &[Node], width: usize) -> Vec<ConvLine> {
-    let mut b = Builder {
-        lines: vec![],
-        width,
+fn tool_box(
+    node: &Node,
+    t: &TurnPayload,
+    id: &str,
+    name: &str,
+    arguments: &Value,
+    view: View,
+    started: &HashMap<String, Instant>,
+) -> Vec<Line<'static>> {
+    let result = t.tool_results.get(id);
+    let bg = match result {
+        None => TOOL_PENDING_BG,
+        Some(r) if r.is_error => TOOL_ERROR_BG,
+        Some(_) => TOOL_SUCCESS_BG,
     };
+    let inner = view.width.saturating_sub(2).max(1);
+    let mut rows: Vec<Line<'static>> = wrap_styled(&tool_title(name, arguments), inner);
 
-    let dim = Style::default().fg(Color::DarkGray);
-    let plain = Style::default();
-
-    for (i, node) in nodes.iter().enumerate() {
-        match &node.body {
-            Body::User(u) => {
-                if i > 0 {
-                    b.blank();
-                }
-                b.header("You".to_string(), Color::Cyan);
-                b.text(&u.text, "  ", plain, plain);
+    if view.expanded {
+        if let Some(r) = result {
+            let output = sanitize(r.content.trim());
+            if !output.is_empty() {
+                rows.push(Line::default());
+                rows.extend(wrap_styled(&[Span::styled(output, fg(TOOL_OUTPUT))], inner));
             }
-            Body::Turn(t) => {
-                let first = i == 0 || nodes[i - 1].kind() == NodeKind::User;
-                if first {
-                    b.blank();
-                    b.header(t.model.clone(), Color::Magenta);
-                }
-
-                for block in &t.content {
-                    match block {
-                        AssistantBlock::Thinking { thinking, .. } => {
-                            if !thinking.trim().is_empty() {
-                                b.text(
-                                    thinking.trim(),
-                                    "  ┊ ",
-                                    dim,
-                                    dim.add_modifier(Modifier::ITALIC),
-                                );
-                            }
-                        }
-                        AssistantBlock::Text { text } => {
-                            if !text.trim().is_empty() {
-                                b.text(text.trim_matches('\n'), "  ", plain, plain);
-                            }
-                        }
-                        AssistantBlock::ToolCall {
-                            id,
-                            name,
-                            arguments,
-                        } => {
-                            let label = tool_call_label(name, arguments);
-                            b.text(
-                                &label,
-                                "  ",
-                                plain,
-                                Style::default()
-                                    .fg(Color::Yellow)
-                                    .add_modifier(Modifier::BOLD),
-                            );
-                            match t.tool_results.get(id) {
-                                Some(result) => {
-                                    let style = if result.is_error {
-                                        Style::default().fg(Color::Red)
-                                    } else {
-                                        dim
-                                    };
-                                    let content = sanitize(&result.content);
-                                    let all: Vec<&str> = content.lines().collect();
-                                    let skip = all.len().saturating_sub(TOOL_OUTPUT_LINES);
-                                    if skip > 0 {
-                                        b.text(
-                                            &format!("… {skip} earlier lines"),
-                                            "    │ ",
-                                            dim,
-                                            dim.add_modifier(Modifier::ITALIC),
-                                        );
-                                    }
-                                    b.text(&all[skip..].join("\n"), "    │ ", dim, style);
-                                }
-                                None if node.status == NodeStatus::RunningTools => {
-                                    b.text("running…", "    ", dim, Style::default().fg(Color::Yellow))
-                                }
-                                None => {}
-                            }
-                        }
-                    }
-                }
-
-                if let Some(error) = &t.error {
-                    b.text(
-                        &format!("✗ {error}"),
-                        "  ",
-                        plain,
-                        Style::default().fg(Color::Red),
-                    );
-                }
-
-                match node.status {
-                    NodeStatus::Streaming => b.text("▌", "  ", plain, Style::default().fg(Color::Yellow)),
-                    NodeStatus::Aborted => b.text("◌ aborted", "  ", plain, Style::default().fg(Color::Yellow)),
-                    _ => {}
-                }
-            }
+        }
+        let timer = match result {
+            Some(r) => r.duration_ms.map(|ms| format!("Took {}", duration(ms))),
+            None if node.status == NodeStatus::RunningTools => started
+                .get(id)
+                .map(|s| format!("Elapsed {}", duration(elapsed_ms(*s)))),
+            None => None,
+        };
+        if let Some(timer) = timer {
+            rows.push(Line::default());
+            rows.push(Line::from(Span::styled(timer, fg(MUTED))));
         }
     }
 
-    b.lines
+    let mut out = vec![blank_bg(view.width, bg)];
+    out.extend(block(rows, view.width, Some(bg)));
+    out.push(blank_bg(view.width, bg));
+    out
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    Instant::now()
+        .checked_duration_since(since)
+        .unwrap_or(Duration::ZERO)
+        .as_millis() as u64
 }

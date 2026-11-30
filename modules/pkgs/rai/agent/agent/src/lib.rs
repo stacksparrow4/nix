@@ -1,6 +1,9 @@
 mod bash;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use rai_ai::{Accumulator, Message, Provider, Request, StopReason};
@@ -196,7 +199,9 @@ impl Agent {
                     return Ok(Outcome::Aborted);
                 }
 
-                let (result, aborted) = self.run_tool(&name, &args, cancel).await;
+                let started = Instant::now();
+                let (mut result, aborted) = self.run_tool(&name, &args, cancel).await;
+                result.duration_ms = Some(started.elapsed().as_millis() as u64);
                 turn(&mut node).tool_results.insert(id, result);
 
                 if aborted {
@@ -280,6 +285,7 @@ impl Agent {
                 ToolResult {
                     content: format!("Unknown tool: {other}"),
                     is_error: true,
+                    duration_ms: None,
                 },
                 false,
             ),

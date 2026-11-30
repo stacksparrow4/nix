@@ -94,6 +94,8 @@ pub struct UserPayload {
 pub struct ToolResult {
     pub content: String,
     pub is_error: bool,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -162,6 +164,7 @@ impl TurnPayload {
                 ToolResult {
                     content: ABORTED_RESULT.to_string(),
                     is_error: true,
+                    duration_ms: None,
                 },
             );
         }
