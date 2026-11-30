@@ -60,7 +60,6 @@ pub async fn run(
     hello: Hello,
     mut in_rx: mpsc::UnboundedReceiver<Incoming>,
     runner: Runner,
-    label: String,
 ) -> Result<(), String> {
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
@@ -78,7 +77,7 @@ pub async fn run(
         }
     };
 
-    let mut app = App::new(conn, runner, local_tx, label);
+    let mut app = App::new(conn, runner, local_tx);
     app.on_hello(hello);
     let mut events = EventStream::new();
     let mut exit_error: Option<String> = None;

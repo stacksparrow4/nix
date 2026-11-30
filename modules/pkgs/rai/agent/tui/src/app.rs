@@ -143,7 +143,6 @@ pub struct App {
     finished_leaf: HashMap<String, NodeId>,
     pub workspace: String,
     pub model: String,
-    pub label: String,
     pub quit: bool,
     pub yank: Option<String>,
 }
@@ -153,7 +152,6 @@ impl App {
         conn: Arc<Connection>,
         runner: Runner,
         local: UnboundedSender<Local>,
-        label: String,
     ) -> App {
         App {
             conn,
@@ -185,7 +183,6 @@ impl App {
             finished_leaf: HashMap::new(),
             workspace: String::new(),
             model: String::new(),
-            label,
             quit: false,
             yank: None,
         }

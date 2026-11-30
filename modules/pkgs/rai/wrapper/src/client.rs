@@ -96,7 +96,6 @@ fn run_client(workspace: &Workspace, flags: &Flags, tools: &ToolSandbox) -> Resu
         "role": "client",
         "socket": "/rai/run/server.sock",
         "system_prompt": system_prompt(flags),
-        "label": flags.label(),
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write client config: {e}"))?;

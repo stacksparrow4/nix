@@ -6,7 +6,7 @@ Pi-inspired Rust coding agent. Read before changing architecture.
 - Launcher (`wrapper/`, host): per `rai` invocation. Starts or joins the workspace server, starts its own tool sandbox, runs one client, then tears down its tool sandbox.
 - Supervisor (`rai __serve`, host): one per workspace. Owns only the server sandbox. Has no flags.
 - Server box: store + LLM proxy + event broadcast. Has credentials and network. No tool sockets.
-- Client box: TUI + the whole agent loop. No network. Mounts `/rai/run` (ro, `server.sock`) and `/rai/tools` (ro, `rai-tools.sock`). `config.json` holds socket, system prompt, label.
+- Client box: TUI + the whole agent loop. No network. Mounts `/rai/run` (ro, `server.sock`) and `/rai/tools` (ro, `rai-tools.sock`). `config.json` holds socket, system prompt.
 - Tool box: one per launch, `box --docker` with that launch's flags, runs `rai-tools`. Child of the launcher with pdeathsig; stderr appends to `<ws>/tools.log`.
 
 ## Crates (`agent/`)
@@ -31,7 +31,7 @@ Pi-inspired Rust coding agent. Read before changing architecture.
 - A generation belongs to the client that started it. No limit on concurrent generations in server or agent; the TUI currently allows one per client (`own` set).
 - Abort is local: the client cancels its loop and sends `Cancel`. Clients cannot abort other clients' generations.
 - On client disconnect the server aborts that connection's running nodes and generations (same as `Store::recover`).
-- Sandbox label and system prompt are not stored in the tree.
+- System prompt is not stored in the tree.
 
 ## TUI
 - Pi look: moonfly colours (`tui/src/theme.rs`), markdown via `pulldown-cmark`, code highlighting via `syntect` (`regex-fancy`, no oniguruma).

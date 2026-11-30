@@ -32,10 +32,6 @@ pub struct Args {
     /// Make .git writable when sharing CWD
     #[arg(short, long, requires = "cwd")]
     git: bool,
-
-    /// Share a volume with the tool sandbox. Format: <host>:<box>:<ro|rw>:<dir|file>. Can be repeated.
-    #[arg(short, long)]
-    volume: Vec<String>,
 }
 
 fn main() {
@@ -59,7 +55,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let flags = Flags::from_args(&args)?;
+    let flags = Flags::from_args(&args);
     let workspace = Workspace::resolve(flags.cwd.is_some())?;
     client::launch(&workspace, &flags)
 }

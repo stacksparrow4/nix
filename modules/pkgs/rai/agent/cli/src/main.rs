@@ -28,7 +28,6 @@ enum Config {
     Client {
         socket: PathBuf,
         system_prompt: String,
-        label: String,
     },
 }
 
@@ -55,8 +54,7 @@ async fn run() -> Result<(), String> {
         Config::Client {
             socket,
             system_prompt,
-            label,
-        } => client(&socket, system_prompt, label).await,
+        } => client(&socket, system_prompt).await,
     }
 }
 
@@ -78,7 +76,7 @@ async fn serve(workspace: String) -> Result<(), String> {
     Ok(())
 }
 
-async fn client(socket: &Path, system_prompt: String, label: String) -> Result<(), String> {
+async fn client(socket: &Path, system_prompt: String) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
 
     let agent = Agent {
@@ -92,5 +90,5 @@ async fn client(socket: &Path, system_prompt: String, label: String) -> Result<(
     };
     let runner = Runner::new(conn.clone(), agent);
 
-    rai_tui::run(conn, hello, incoming, runner, label).await
+    rai_tui::run(conn, hello, incoming, runner).await
 }

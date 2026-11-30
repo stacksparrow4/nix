@@ -124,11 +124,7 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     }
     let left = parts.join(" ");
 
-    let right = if app.label.is_empty() {
-        app.model.clone()
-    } else {
-        format!("{} · {}", app.label, app.model)
-    };
+    let right = app.model.clone();
 
     let lw = width(&left);
     let rw = width(&right);
