@@ -1,4 +1,4 @@
-use rai_ai::ModelInfo;
+pub use rai_ai::ModelInfo;
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -23,6 +23,7 @@ pub enum Request {
         parent: Option<NodeId>,
         text: String,
         sandbox: String,
+        model: String,
     },
     Abort { generation: String },
 }
@@ -83,7 +84,8 @@ pub enum Event {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hello {
     pub workspace: String,
-    pub model: ModelInfo,
+    pub models: Vec<ModelInfo>,
+    pub default_model: String,
     pub generations: Vec<Generation>,
 }
 

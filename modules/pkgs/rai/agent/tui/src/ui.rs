@@ -19,6 +19,7 @@ use crate::{
 const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FRAME_MS: u128 = 80;
 const TOP_PADDING: usize = 2;
+const PICKER_ROWS: usize = 10;
 
 pub fn spinner() -> &'static str {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -71,6 +72,12 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         lines.push(ansi(&line, width));
     }
 
+    if app.mode == Mode::Models {
+        let cursor = model_picker(app, width, &mut lines);
+        lines.push(ansi(&footer(app, width), width));
+        return (lines, cursor);
+    }
+
     let border = if app.editor.text().trim_start().starts_with('!') {
         fg(BASH_MODE)
     } else {
@@ -115,6 +122,62 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
     (lines, (editor_top + cursor.0, cursor.1))
 }
 
+fn model_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) {
+    let border = fg(BORDER_ACCENT);
+    lines.push(String::new());
+    lines.push(ansi(&Line::from(Span::styled("─".repeat(w), border)), w));
+
+    let prompt = " model: ";
+    let cursor = (
+        lines.len(),
+        (width(prompt) + width(&app.model_filter)).min(w.saturating_sub(1)),
+    );
+    lines.push(ansi(
+        &Line::from(vec![
+            Span::styled(prompt, fg(MUTED)),
+            Span::styled(app.model_filter.clone(), fg(TEXT)),
+        ]),
+        w,
+    ));
+
+    let matches = app.model_matches();
+    if matches.is_empty() {
+        lines.push(ansi(
+            &Line::from(Span::styled("   No matching models", fg(MUTED))),
+            w,
+        ));
+    }
+    let start = (app.model_sel + 1).saturating_sub(PICKER_ROWS);
+    for (i, m) in matches.iter().enumerate().skip(start).take(PICKER_ROWS) {
+        let key = m.key();
+        let selected = i == app.model_sel;
+        let mut spans = vec![
+            Span::styled(if selected { " → " } else { "   " }, fg(ACCENT)),
+            Span::styled(
+                key.clone(),
+                if selected { bold(ACCENT) } else { fg(TEXT) },
+            ),
+            Span::styled(format!("  {}", tokens(m.context_window)), fg(DIM)),
+        ];
+        if key == app.model {
+            spans.push(Span::styled(" ✓", fg(SUCCESS)));
+        }
+        lines.push(ansi(&Line::from(spans), w));
+    }
+    if matches.len() > PICKER_ROWS {
+        lines.push(ansi(
+            &Line::from(Span::styled(
+                format!("   ({}/{})", app.model_sel + 1, matches.len()),
+                fg(DIM),
+            )),
+            w,
+        ));
+    }
+
+    lines.push(ansi(&Line::from(Span::styled("─".repeat(w), border)), w));
+    cursor
+}
+
 fn footer(app: &App, w: usize) -> Line<'static> {
     let mut parts = vec![];
     let usage = app
@@ -127,7 +190,10 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         if u.input > 0 {
             parts.push(format!("CH{:.1}%", u.cache_read as f64 * 100.0 / u.input as f64));
         }
-        parts.push(tokens(u.total));
+    }
+    if let Some(m) = app.current_model() {
+        let used = usage.as_ref().map_or(0, |u| u.input + u.output);
+        parts.push(format!("{}/{}", tokens(used), tokens(m.context_window)));
     }
     if let Some(tps) = &app.tps {
         parts.push(tps.clone());

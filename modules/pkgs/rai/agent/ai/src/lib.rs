@@ -1,8 +1,9 @@
 mod accumulator;
 mod openai;
+mod registry;
 mod sse;
 mod types;
 
 pub use accumulator::Accumulator;
-pub use openai::{OpenAiCompat, ProviderConfig};
+pub use registry::{Model, ModelConfig, Registry};
 pub use types::*;

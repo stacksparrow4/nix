@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     flags::Mode,
     sandbox, signals,
-    volumes::CREDENTIAL_VARS,
     workspace::Workspace,
 };
 
@@ -60,9 +59,6 @@ pub fn spawn(workspace: &Workspace, id: &str) -> Result<Child, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
-    for var in CREDENTIAL_VARS {
-        cmd.env_remove(var);
-    }
 
     unsafe {
         cmd.pre_exec(|| {

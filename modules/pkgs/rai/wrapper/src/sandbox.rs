@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::{
     flags::Mode,
-    volumes::{CREDENTIAL_VARS, VolAccess, VolType, volume},
+    volumes::{VolAccess, VolType, volume},
     workspace::Workspace,
 };
 
@@ -50,9 +50,6 @@ pub fn spawn(workspace: &Workspace, id: &str, mode: Mode) -> Result<Child, Strin
         .stderr(log);
     if let Some(cwd) = &workspace.cwd {
         cmd.current_dir(cwd);
-    }
-    for var in CREDENTIAL_VARS {
-        cmd.env_remove(var);
     }
 
     cmd.spawn()

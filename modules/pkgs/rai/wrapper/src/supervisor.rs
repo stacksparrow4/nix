@@ -16,8 +16,8 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use crate::{
-    auth::Auth,
     client::hold_connection,
+    config,
     flags::Mode,
     prompt::system_prompt,
     sandbox, signals,
@@ -39,6 +39,7 @@ struct SupervisorPlan {
     workspace: String,
     dir: PathBuf,
     cwd: Option<PathBuf>,
+    user_config: PathBuf,
 }
 
 struct Shared {
@@ -105,7 +106,7 @@ impl Shared {
 }
 
 pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, String> {
-    let auth = Auth::load()?;
+    let user_config = config::path()?;
 
     let socket = workspace.socket();
     let _ = fs::remove_file(&socket);
@@ -114,6 +115,7 @@ pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, Str
         workspace: workspace.name.clone(),
         dir: workspace.dir.clone(),
         cwd: workspace.cwd.clone(),
+        user_config,
     })
     .expect("Failed to serialize supervisor plan");
 
@@ -133,7 +135,6 @@ pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, Str
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(log_err);
-    auth.apply(&mut cmd);
 
     unsafe {
         cmd.pre_exec(move || {
@@ -217,6 +218,12 @@ pub fn run() -> Result<(), String> {
     cmd.args(volume(
         config_path.display(),
         "/rai/config.json",
+        VolAccess::Ro,
+        VolType::File,
+    ))
+    .args(volume(
+        plan.user_config.display(),
+        "/rai/user-config.json",
         VolAccess::Ro,
         VolType::File,
     ))

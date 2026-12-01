@@ -42,6 +42,7 @@ impl Mode {
 #[derive(Clone, Debug)]
 pub struct Flags {
     pub mode: Mode,
+    pub model: Option<String>,
 }
 
 impl Flags {
@@ -56,7 +57,10 @@ impl Flags {
             Mode::Session
         };
 
-        Flags { mode }
+        Flags {
+            mode,
+            model: args.model.clone(),
+        }
     }
 
     pub fn share_cwd(&self) -> bool {

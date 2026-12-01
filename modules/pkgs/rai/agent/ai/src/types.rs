@@ -110,9 +110,20 @@ pub struct ModelInfo {
     pub provider: String,
     pub api: String,
     pub model: String,
+    pub context_window: u64,
+}
+
+impl ModelInfo {
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
 }
 
 pub trait Provider: Send + Sync {
-    fn info(&self) -> ModelInfo;
-    fn stream(&self, req: &Request) -> tokio::sync::mpsc::Receiver<Result<StreamEvent, String>>;
+    fn api(&self) -> &'static str;
+    fn stream(
+        &self,
+        model: &str,
+        req: &Request,
+    ) -> tokio::sync::mpsc::Receiver<Result<StreamEvent, String>>;
 }

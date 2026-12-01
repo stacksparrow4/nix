@@ -5,7 +5,9 @@ use std::{
 };
 
 use rai_client::{Connection, Incoming};
-use rai_protocol::{Event, Hello, Request, Response, SandboxInfo, SandboxState, Submitted};
+use rai_protocol::{
+    Event, Hello, ModelInfo, Request, Response, SandboxInfo, SandboxState, Submitted,
+};
 use rai_tree::{
     AssistantBlock, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary,
     SandboxMode,
@@ -149,7 +151,11 @@ pub struct App {
     pub gens: HashMap<String, Generation>,
     finished_leaf: HashMap<String, NodeId>,
     pub workspace: String,
+    pub models: Vec<ModelInfo>,
     pub model: String,
+    pub model_filter: String,
+    pub model_sel: usize,
+    model_return: Mode,
     pub quit: bool,
     pub yank: Option<String>,
 }
@@ -160,6 +166,7 @@ impl App {
         local: UnboundedSender<Local>,
         session: Option<String>,
         default_mode: SandboxMode,
+        model: String,
     ) -> App {
         App {
             conn,
@@ -192,7 +199,11 @@ impl App {
             gens: HashMap::new(),
             finished_leaf: HashMap::new(),
             workspace: String::new(),
-            model: String::new(),
+            models: vec![],
+            model,
+            model_filter: String::new(),
+            model_sel: 0,
+            model_return: Mode::Insert,
             quit: false,
             yank: None,
         }
@@ -452,7 +463,7 @@ impl App {
 
     pub fn on_hello(&mut self, hello: Hello) {
         self.workspace = hello.workspace;
-        self.model = hello.model.model;
+        self.models = hello.models;
         self.gens = hello
             .generations
             .into_iter()
@@ -740,6 +751,17 @@ impl App {
                 }
                 _ => {}
             },
+            Mode::Models => match ev.code {
+                KeyCode::Char(c) => {
+                    self.model_filter.push(c);
+                    self.model_sel = 0;
+                }
+                KeyCode::Backspace => {
+                    self.model_filter.pop();
+                    self.model_sel = 0;
+                }
+                _ => {}
+            },
             Mode::Graph => {}
         }
     }
@@ -785,6 +807,10 @@ impl App {
     }
 
     fn abort(&mut self) {
+        if self.mode == Mode::Models {
+            self.close_models();
+            return;
+        }
         if self.abort_viewed() {
             self.last_ctrl_c = None;
             return;
@@ -801,8 +827,60 @@ impl App {
                 self.set_mode(Mode::Insert);
             }
             Mode::Search => self.set_mode(Mode::Graph),
-            Mode::Graph => {}
+            Mode::Graph | Mode::Models => {}
         }
+    }
+
+    pub fn current_model(&self) -> Option<&ModelInfo> {
+        self.models.iter().find(|m| m.key() == self.model)
+    }
+
+    pub fn model_matches(&self) -> Vec<&ModelInfo> {
+        let filter = self.model_filter.to_lowercase();
+        self.models
+            .iter()
+            .filter(|m| {
+                let key = m.key().to_lowercase();
+                filter.split_whitespace().all(|term| key.contains(term))
+            })
+            .collect()
+    }
+
+    fn open_models(&mut self) {
+        if self.models.is_empty() {
+            self.error("No models available");
+            return;
+        }
+        self.model_filter.clear();
+        self.model_sel = self
+            .models
+            .iter()
+            .position(|m| m.key() == self.model)
+            .unwrap_or(0);
+        self.model_return = self.mode;
+        self.keymap.reset();
+        self.mode = Mode::Models;
+    }
+
+    fn close_models(&mut self) {
+        self.keymap.reset();
+        self.mode = self.model_return;
+    }
+
+    fn move_model(&mut self, delta: isize) {
+        let len = self.model_matches().len() as isize;
+        if len > 0 {
+            self.model_sel = (self.model_sel as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    fn pick_model(&mut self) {
+        let Some(key) = self.model_matches().get(self.model_sel).map(|m| m.key()) else {
+            return;
+        };
+        self.close_models();
+        self.model = key.clone();
+        self.info(format!("Model: {key}"));
     }
 
     fn redraw_chat(&mut self) {
@@ -886,6 +964,11 @@ impl App {
                 }
             }
             Action::CancelSearch => self.set_mode(Mode::Graph),
+            Action::OpenModels => self.open_models(),
+            Action::PickModel => self.pick_model(),
+            Action::CancelModels => self.close_models(),
+            Action::ModelNext => self.move_model(1),
+            Action::ModelPrev => self.move_model(-1),
             Action::SearchNext => {
                 if !self.hits.is_empty() {
                     self.hit_idx = (self.hit_idx + 1) % self.hits.len();
@@ -1015,11 +1098,13 @@ impl App {
         let conn = self.conn.clone();
         let local = self.local.clone();
         let parent = self.cursor.clone();
+        let model = self.model.clone();
         tokio::spawn(async move {
             let request = Request::Submit {
                 parent,
                 text: text.clone(),
                 sandbox: sandbox.id,
+                model,
             };
             let result = match conn.request(request).await {
                 Ok(Response::Submitted(submitted)) => Ok(submitted),

@@ -95,7 +95,8 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
     let mut events = rt.subscribe();
     let _ = out.send(ServerMsg::Hello(Hello {
         workspace: rt.workspace().to_string(),
-        model: rt.model(),
+        models: rt.models(),
+        default_model: rt.default_model().to_string(),
         generations: rt.active_generations(),
     }));
 
@@ -178,8 +179,9 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             parent,
             text,
             sandbox,
+            model,
         } => Ok(Response::Submitted(
-            rt.submit(conn, parent, text, sandbox).await?,
+            rt.submit(conn, parent, text, sandbox, model).await?,
         )),
         Request::Abort { generation } => {
             rt.abort(&generation)?;

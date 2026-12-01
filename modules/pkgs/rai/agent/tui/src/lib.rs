@@ -62,6 +62,7 @@ pub async fn run(
     mut in_rx: mpsc::UnboundedReceiver<Incoming>,
     session: Option<String>,
     mode: SandboxMode,
+    model: String,
 ) -> Result<(), String> {
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
@@ -79,7 +80,7 @@ pub async fn run(
         }
     };
 
-    let mut app = App::new(conn, local_tx, session, mode);
+    let mut app = App::new(conn, local_tx, session, mode, model);
     app.on_hello(hello);
     let mut events = EventStream::new();
     let mut exit_error: Option<String> = None;
@@ -91,7 +92,7 @@ pub async fn run(
             break;
         }
 
-        let want_bar = matches!(app.mode, Mode::Insert | Mode::Search);
+        let want_bar = matches!(app.mode, Mode::Insert | Mode::Search | Mode::Models);
         if bar != Some(want_bar) {
             let style = if want_bar {
                 SetCursorStyle::SteadyBar

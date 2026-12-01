@@ -1,12 +1,9 @@
 pub mod bash;
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rai_ai::{Accumulator, Message, Provider, Request, StopReason};
+use rai_ai::{Accumulator, Message, Model, Request, StopReason};
 use rai_sandbox::Sandbox;
 use rai_tree::{
     ABORTED_RESULT, Body, Node, NodeStatus, ToolResult, TurnPayload, new_id, now_ms,
@@ -39,7 +36,6 @@ pub enum ToolEnd {
 }
 
 pub struct Agent {
-    pub provider: Arc<dyn Provider>,
     pub max_turns: usize,
 }
 
@@ -47,6 +43,7 @@ pub struct Agent {
 pub struct RunContext<'a> {
     pub store: &'a dyn TurnStore,
     pub sandbox: &'a dyn Sandbox,
+    pub model: &'a Model,
     pub system_prompt: &'a str,
     pub cancel: &'a CancellationToken,
 }
@@ -113,6 +110,7 @@ impl Agent {
         let RunContext {
             store,
             sandbox,
+            model,
             system_prompt,
             cancel,
         } = *ctx;
@@ -136,7 +134,7 @@ impl Agent {
                 .map(|n| n.exchange_root_id.clone())
                 .ok_or_else(|| format!("node {leaf} not found"))?;
 
-            let info = self.provider.info();
+            let info = model.info.clone();
             let request = Request {
                 system: system_prompt.to_string(),
                 messages: build_messages(&path),
@@ -164,7 +162,7 @@ impl Agent {
             };
             store.insert_turn(&node).await?;
 
-            let stop = match self.stream_turn(&request, &mut node, store, cancel).await? {
+            let stop = match self.stream_turn(model, &request, &mut node, store, cancel).await? {
                 StreamEnd::Finished(stop) => stop.unwrap_or(StopReason::Stop),
                 StreamEnd::Aborted => {
                     finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
@@ -254,12 +252,13 @@ impl Agent {
 
     async fn stream_turn(
         &self,
+        model: &Model,
         request: &Request,
         node: &mut Node,
         store: &dyn TurnStore,
         cancel: &CancellationToken,
     ) -> Result<StreamEnd, String> {
-        let mut rx = self.provider.stream(request);
+        let mut rx = model.stream(request);
         let mut acc = Accumulator::default();
         let mut tick = tokio::time::interval(FLUSH_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

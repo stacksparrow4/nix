@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, TurnStore, bash};
-use rai_ai::{ModelInfo, Provider};
+use rai_ai::{ModelInfo, Model, Registry};
 use rai_protocol::{Event, SandboxInfo, Submitted};
 use rai_sandbox::UnixSocketSandbox;
 use rai_tree::{
@@ -40,6 +40,7 @@ struct Inner {
     workspace: String,
     system_prompt: String,
     agent: Agent,
+    models: Registry,
     writer: Writer,
     readers: Arc<ReadPool>,
     events: broadcast::Sender<Event>,
@@ -59,7 +60,7 @@ impl Runtime {
         sandbox_dir: PathBuf,
         workspace: String,
         system_prompt: String,
-        provider: Arc<dyn Provider>,
+        models: Registry,
     ) -> Result<Runtime, String> {
         let store = Store::open(&db_path)?;
         let recovered = store.recover()?;
@@ -77,9 +78,9 @@ impl Runtime {
                 workspace,
                 system_prompt,
                 agent: Agent {
-                    provider,
                     max_turns: MAX_TURNS,
                 },
+                models,
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
                 events,
@@ -94,8 +95,12 @@ impl Runtime {
         &self.inner.workspace
     }
 
-    pub fn model(&self) -> ModelInfo {
-        self.inner.agent.provider.info()
+    pub fn models(&self) -> Vec<ModelInfo> {
+        self.inner.models.infos()
+    }
+
+    pub fn default_model(&self) -> &str {
+        self.inner.models.default_model()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -198,7 +203,9 @@ impl Runtime {
         parent: Option<NodeId>,
         text: String,
         sandbox_id: String,
+        model: String,
     ) -> Result<Submitted, String> {
+        let model = self.inner.models.get(&model)?;
         let (sandbox, mode) = self.inner.sandboxes.get(conn, &sandbox_id)?;
 
         let notice = if mode == SandboxMode::Session {
@@ -213,10 +220,10 @@ impl Runtime {
         } else {
             NodeStatus::Complete
         };
-        let model = if bash.is_some() {
+        let generation_model = if bash.is_some() {
             bash::NAME.to_string()
         } else {
-            self.model().model
+            model.info.key()
         };
 
         let id = new_id();
@@ -241,7 +248,7 @@ impl Runtime {
             root_user_id: id.clone(),
             leaf_node_id: id,
             state: GenerationState::Running,
-            model,
+            model: generation_model,
             sandbox_id,
             sandbox_mode: mode,
             started_at: now_ms(),
@@ -274,7 +281,7 @@ impl Runtime {
 
         tokio::spawn(
             self.clone()
-                .run_generation(generation.clone(), user.clone(), sandbox, cancel),
+                .run_generation(generation.clone(), user.clone(), sandbox, model, cancel),
         );
 
         Ok(Submitted {
@@ -327,6 +334,7 @@ impl Runtime {
         mut generation: Generation,
         user: Node,
         sandbox: Arc<UnixSocketSandbox>,
+        model: Model,
         cancel: CancellationToken,
     ) {
         let outcome = if user.user_bash().is_some() {
@@ -344,6 +352,7 @@ impl Runtime {
                     RunContext {
                         store: &store,
                         sandbox: &*sandbox,
+                        model: &model,
                         system_prompt: &self.inner.system_prompt,
                         cancel: &cancel,
                     },

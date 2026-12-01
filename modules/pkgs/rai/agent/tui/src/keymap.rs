@@ -7,6 +7,7 @@ pub enum Mode {
     Visual,
     Graph,
     Search,
+    Models,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,12 +35,17 @@ pub enum Action {
     SearchPrev,
     RunSearch,
     CancelSearch,
+    OpenModels,
+    PickModel,
+    CancelModels,
+    ModelNext,
+    ModelPrev,
 }
 
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search];
+const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search, Models];
 const PROMPT: &[Mode] = &[Insert, Normal, Visual];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
@@ -49,6 +55,7 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (PROMPT, "<C-t>", ToggleThinking),
     (PROMPT, "<C-x>", YankMessage),
     (PROMPT, "<BackTab>", CycleSandbox),
+    (PROMPT, "<C-l>", OpenModels),
     (&[Insert], "<Esc>", ToNormal),
     (&[Insert], "<CR>", Submit),
     (&[Insert], "<A-CR>", NewLine),
@@ -70,6 +77,12 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (&[Graph], "N", SearchPrev),
     (&[Search], "<Esc>", CancelSearch),
     (&[Search], "<CR>", RunSearch),
+    (&[Models], "<Esc>", CancelModels),
+    (&[Models], "<CR>", PickModel),
+    (&[Models], "<Down>", ModelNext),
+    (&[Models], "<C-n>", ModelNext),
+    (&[Models], "<Up>", ModelPrev),
+    (&[Models], "<C-p>", ModelPrev),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

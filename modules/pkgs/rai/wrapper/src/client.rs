@@ -15,7 +15,7 @@ use tempfile::tempdir;
 use crate::{
     flags::Flags,
     lock, session, supervisor,
-    volumes::{CREDENTIAL_VARS, VolAccess, VolType, volume},
+    volumes::{VolAccess, VolType, volume},
     workspace::Workspace,
 };
 
@@ -100,6 +100,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<String>) -> 
         "socket": "/rai/run/server.sock",
         "session": session,
         "mode": flags.mode.as_str(),
+        "model": flags.model,
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write client config: {e}"))?;
@@ -120,9 +121,6 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<String>) -> 
         ))
         .arg("--")
         .arg(agent);
-    for var in CREDENTIAL_VARS {
-        cmd.env_remove(var);
-    }
 
     cmd.status()
         .map_err(|e| format!("Failed to launch the rai client: {e}"))?;

@@ -1,72 +1,62 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::{
-    AssistantBlock, Message, ModelInfo, Provider, Request, StopReason, StreamEvent, Usage,
-    sse::SseParser,
+    AssistantBlock, Message, Provider, Request, StopReason, StreamEvent, Usage,
+    registry::ModelConfig, sse::SseParser,
 };
 
-#[derive(Clone, Debug)]
-pub struct ProviderConfig {
+pub const API: &str = "openai-completions";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
     pub base_url: String,
+    #[serde(default)]
     pub api_key: Option<String>,
-    pub model: String,
+    pub models: Vec<ModelConfig>,
 }
 
-impl ProviderConfig {
-    pub fn from_env() -> Result<ProviderConfig, String> {
-        let base_url = std::env::var("RAI_BASE_URL")
-            .map_err(|_| "RAI_BASE_URL is not set".to_string())?;
-        let model =
-            std::env::var("RAI_MODEL").map_err(|_| "RAI_MODEL is not set".to_string())?;
-        let api_key = std::env::var("RAI_API_KEY").ok().filter(|k| !k.is_empty());
-        Ok(ProviderConfig {
-            base_url,
-            api_key,
-            model,
-        })
-    }
+pub fn build(settings: Settings) -> Result<(Arc<dyn Provider>, Vec<ModelConfig>), String> {
+    let provider = OpenAiCompletions::new(settings.base_url, settings.api_key)?;
+    Ok((Arc::new(provider), settings.models))
 }
 
-pub struct OpenAiCompat {
+pub struct OpenAiCompletions {
     client: reqwest::Client,
-    config: ProviderConfig,
+    base_url: String,
+    api_key: Option<String>,
 }
 
-impl OpenAiCompat {
-    pub const PROVIDER: &'static str = "openai-compatible";
-    pub const API: &'static str = "openai-completions";
-
-    pub fn new(config: ProviderConfig) -> Result<OpenAiCompat, String> {
+impl OpenAiCompletions {
+    pub fn new(base_url: String, api_key: Option<String>) -> Result<OpenAiCompletions, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
-        Ok(OpenAiCompat { client, config })
+        Ok(OpenAiCompletions {
+            client,
+            base_url,
+            api_key: api_key.filter(|k| !k.is_empty()),
+        })
     }
 }
 
-impl Provider for OpenAiCompat {
-    fn info(&self) -> ModelInfo {
-        ModelInfo {
-            provider: Self::PROVIDER.to_string(),
-            api: Self::API.to_string(),
-            model: self.config.model.clone(),
-        }
+impl Provider for OpenAiCompletions {
+    fn api(&self) -> &'static str {
+        API
     }
 
-    fn stream(&self, req: &Request) -> mpsc::Receiver<Result<StreamEvent, String>> {
+    fn stream(&self, model: &str, req: &Request) -> mpsc::Receiver<Result<StreamEvent, String>> {
         let (tx, rx) = mpsc::channel(256);
-        let body = request_body(&self.config.model, req);
-        let url = format!(
-            "{}/chat/completions",
-            self.config.base_url.trim_end_matches('/')
-        );
+        let body = request_body(model, req);
+        let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
         let client = self.client.clone();
-        let key = self.config.api_key.clone();
+        let key = self.api_key.clone();
 
         tokio::spawn(async move {
             if let Err(e) = run(client, url, key, body, &tx).await {

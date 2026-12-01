@@ -1,17 +1,17 @@
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
-use rai_ai::{OpenAiCompat, ProviderConfig};
+use rai_ai::Registry;
 use rai_client::Connection;
 use rai_runtime::Runtime;
 use rai_tree::SandboxMode;
 use serde::Deserialize;
 
 const CONFIG_PATH: &str = "/rai/config.json";
+const USER_CONFIG_PATH: &str = "/rai/user-config.json";
 const DB_PATH: &str = "/rai/db/rai.db";
 const SANDBOX_DIR: &str = "/rai/sandboxes";
 const SERVER_SOCKET: &str = "/rai/run/server.sock";
@@ -28,6 +28,7 @@ enum Config {
         socket: PathBuf,
         session: Option<String>,
         mode: SandboxMode,
+        model: Option<String>,
     },
 }
 
@@ -58,20 +59,23 @@ async fn run() -> Result<(), String> {
             socket,
             session,
             mode,
-        } => client(&socket, session, mode).await,
+            model,
+        } => client(&socket, session, mode, model).await,
     }
 }
 
 async fn serve(workspace: String, system_prompt: String) -> Result<(), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let provider = OpenAiCompat::new(ProviderConfig::from_env()?)?;
+    let raw = std::fs::read_to_string(USER_CONFIG_PATH)
+        .map_err(|e| format!("Failed to read {USER_CONFIG_PATH}: {e}"))?;
+    let models = Registry::parse(&raw).map_err(|e| format!("Invalid rai config.json: {e}"))?;
     let rt = Runtime::start(
         PathBuf::from(DB_PATH),
         PathBuf::from(SANDBOX_DIR),
         workspace,
         system_prompt,
-        Arc::new(provider),
+        models,
     )?;
 
     let socket = Path::new(SERVER_SOCKET);
@@ -86,7 +90,16 @@ async fn serve(workspace: String, system_prompt: String) -> Result<(), String> {
     Ok(())
 }
 
-async fn client(socket: &Path, session: Option<String>, mode: SandboxMode) -> Result<(), String> {
+async fn client(
+    socket: &Path,
+    session: Option<String>,
+    mode: SandboxMode,
+    model: Option<String>,
+) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
-    rai_tui::run(conn, hello, incoming, session, mode).await
+    let model = model.unwrap_or_else(|| hello.default_model.clone());
+    if !hello.models.iter().any(|m| m.key() == model) {
+        return Err(format!("Unknown model '{model}'"));
+    }
+    rai_tui::run(conn, hello, incoming, session, mode, model).await
 }

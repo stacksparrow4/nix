@@ -3,8 +3,8 @@ use clap_complete::Shell;
 
 use crate::{flags::Flags, workspace::Workspace};
 
-mod auth;
 mod client;
+mod config;
 mod flags;
 mod lock;
 mod prompt;
@@ -34,6 +34,10 @@ pub struct Args {
     /// Share CWD, starting in the read-write sandbox with a writable .git
     #[arg(short, long, conflicts_with = "ro_cwd")]
     git: bool,
+
+    /// Start with this model, as <provider>/<id>
+    #[arg(short, long)]
+    model: Option<String>,
 }
 
 fn main() {
