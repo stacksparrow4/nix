@@ -10,7 +10,7 @@ use syntect::{
     highlighting::{
         Color as SynColor, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
     },
-    parsing::SyntaxSet,
+    parsing::{SyntaxReference, SyntaxSet},
     util::LinesWithEndings,
 };
 
@@ -64,16 +64,28 @@ fn highlighter() -> &'static (SyntaxSet, Theme) {
 }
 
 fn highlight(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
+    let (set, _) = highlighter();
+    highlight_with(code, (!lang.is_empty()).then(|| set.find_syntax_by_token(lang)).flatten())
+}
+
+pub(crate) fn highlight_file(code: &str, name: &str) -> Vec<Vec<Span<'static>>> {
+    let (set, _) = highlighter();
+    let ext = name.rsplit_once('.').map_or(name, |(_, ext)| ext);
+    let syntax = set
+        .find_syntax_by_extension(ext)
+        .or_else(|| set.find_syntax_by_extension(name))
+        .or_else(|| set.find_syntax_by_token(ext));
+    highlight_with(code, syntax)
+}
+
+fn highlight_with(code: &str, syntax: Option<&SyntaxReference>) -> Vec<Vec<Span<'static>>> {
     let (set, theme) = highlighter();
     let plain = || {
         code.split('\n')
             .map(|l| vec![Span::styled(l.to_string(), fg(MD_CODE_BLOCK))])
             .collect()
     };
-    let Some(syntax) = (!lang.is_empty())
-        .then(|| set.find_syntax_by_token(lang))
-        .flatten()
-    else {
+    let Some(syntax) = syntax else {
         return plain();
     };
     let mut h = HighlightLines::new(syntax, theme);

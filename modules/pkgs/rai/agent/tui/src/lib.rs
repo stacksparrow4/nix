@@ -5,6 +5,7 @@ mod editor;
 mod graph;
 mod keymap;
 mod markdown;
+mod shell;
 mod term;
 mod text;
 mod theme;

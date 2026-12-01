@@ -11,7 +11,7 @@ use ratatui::{
 use serde_json::Value;
 
 use crate::{
-    markdown,
+    markdown, shell,
     term::ansi,
     text::{sanitize, wrap_styled},
     theme::*,
@@ -293,7 +293,8 @@ fn tool_title(name: &str, arguments: &Value, streaming: bool) -> Vec<Span<'stati
     if name == "bash"
         && let Some(command) = arguments.get("command").and_then(Value::as_str)
     {
-        let mut spans = vec![Span::styled(format!("$ {}", sanitize(command)), title)];
+        let mut spans = vec![Span::styled("$ ", title)];
+        spans.extend(shell::highlight(&sanitize(command)));
         if let Some(timeout) = arguments.get("timeout").and_then(Value::as_f64) {
             spans.push(Span::styled(format!(" (timeout {timeout}s)"), fg(MUTED)));
         }
