@@ -5,29 +5,29 @@ use std::{
     time::Duration,
 };
 
-use rai_agent::Agent;
 use rai_ai::{OpenAiCompat, ProviderConfig};
-use rai_client::{Connection, RemoteProvider, Runner};
+use rai_client::Connection;
 use rai_runtime::Runtime;
-use rai_sandbox::UnixSocketSandbox;
+use rai_tree::SandboxMode;
 use serde::Deserialize;
 
 const CONFIG_PATH: &str = "/rai/config.json";
 const DB_PATH: &str = "/rai/db/rai.db";
+const SANDBOX_DIR: &str = "/rai/sandboxes";
 const SERVER_SOCKET: &str = "/rai/run/server.sock";
-const TOOLS_SOCKET: &str = "/rai/tools/rai-tools.sock";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_TURNS: usize = 200;
 
 #[derive(Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
 enum Config {
     Server {
         workspace: String,
+        system_prompt: String,
     },
     Client {
         socket: PathBuf,
-        system_prompt: String,
+        session: Option<String>,
+        mode: SandboxMode,
     },
 }
 
@@ -50,19 +50,29 @@ async fn run() -> Result<(), String> {
         serde_json::from_str(&raw).map_err(|e| format!("Invalid {CONFIG_PATH}: {e}"))?;
 
     match config {
-        Config::Server { workspace } => serve(workspace).await,
+        Config::Server {
+            workspace,
+            system_prompt,
+        } => serve(workspace, system_prompt).await,
         Config::Client {
             socket,
-            system_prompt,
-        } => client(&socket, system_prompt).await,
+            session,
+            mode,
+        } => client(&socket, session, mode).await,
     }
 }
 
-async fn serve(workspace: String) -> Result<(), String> {
+async fn serve(workspace: String, system_prompt: String) -> Result<(), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let provider = OpenAiCompat::new(ProviderConfig::from_env()?)?;
-    let rt = Runtime::start(PathBuf::from(DB_PATH), workspace, Arc::new(provider))?;
+    let rt = Runtime::start(
+        PathBuf::from(DB_PATH),
+        PathBuf::from(SANDBOX_DIR),
+        workspace,
+        system_prompt,
+        Arc::new(provider),
+    )?;
 
     let socket = Path::new(SERVER_SOCKET);
     let _ = std::fs::remove_file(socket);
@@ -76,19 +86,7 @@ async fn serve(workspace: String) -> Result<(), String> {
     Ok(())
 }
 
-async fn client(socket: &Path, system_prompt: String) -> Result<(), String> {
+async fn client(socket: &Path, session: Option<String>, mode: SandboxMode) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
-
-    let agent = Agent {
-        provider: Arc::new(RemoteProvider {
-            conn: conn.clone(),
-            info: hello.model.clone(),
-        }),
-        sandbox: Arc::new(UnixSocketSandbox::new(TOOLS_SOCKET)),
-        system_prompt,
-        max_turns: MAX_TURNS,
-    };
-    let runner = Runner::new(conn.clone(), agent);
-
-    rai_tui::run(conn, hello, incoming, runner).await
+    rai_tui::run(conn, hello, incoming, session, mode).await
 }

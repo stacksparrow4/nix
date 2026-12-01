@@ -1,5 +1,6 @@
 use std::{sync::OnceLock, time::Instant};
 
+use rai_protocol::SandboxState;
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -122,9 +123,20 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     if let Some(tps) = &app.tps {
         parts.push(tps.clone());
     }
+    if !app.gens.is_empty() {
+        parts.push(format!("{} running", app.gens.len()));
+    }
     let left = parts.join(" ");
 
-    let right = app.model.clone();
+    let sandbox = match app.selected_sandbox() {
+        Some(s) => match s.state {
+            SandboxState::Ready => s.mode.label().to_string(),
+            SandboxState::Starting => format!("{} (starting)", s.mode.label()),
+            SandboxState::Gone => format!("{} (gone)", s.mode.label()),
+        },
+        None => "no sandbox".to_string(),
+    };
+    let right = format!("{sandbox} · {}", app.model);
 
     let lw = width(&left);
     let rw = width(&right);

@@ -4,6 +4,8 @@ use rai_tree::ToolResult;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::{SANDBOX_GONE, ToolEnd};
+
 pub const NAME: &str = "bash";
 pub const DEFAULT_TIMEOUT: f64 = 10.0;
 pub const MAX_TIMEOUT: f64 = 60.0;
@@ -44,13 +46,13 @@ fn error(content: impl Into<String>) -> ToolResult {
 
 pub struct BashOutcome {
     pub result: ToolResult,
-    pub aborted: bool,
+    pub end: ToolEnd,
 }
 
 pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken) -> BashOutcome {
     let done = |result| BashOutcome {
         result,
-        aborted: false,
+        end: ToolEnd::Done,
     };
 
     if let Value::String(raw) = args {
@@ -81,16 +83,25 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
     let text = String::from_utf8_lossy(&out.output);
     let mut body = truncate_tail(&text, out.dropped_bytes > 0);
 
-    let (suffix, is_error, aborted) = match &out.status {
-        ExecStatus::Exited(0) => (None, false, false),
-        ExecStatus::Exited(code) => (Some(format!("Command exited with code {code}")), true, false),
+    let (suffix, is_error, end) = match &out.status {
+        ExecStatus::Exited(0) => (None, false, ToolEnd::Done),
+        ExecStatus::Exited(code) => (
+            Some(format!("Command exited with code {code}")),
+            true,
+            ToolEnd::Done,
+        ),
         ExecStatus::TimedOut(_) => (
             Some(format!("Command timed out after {timeout} seconds")),
             true,
-            false,
+            ToolEnd::Done,
         ),
-        ExecStatus::Aborted => (Some("Command aborted".to_string()), true, true),
-        ExecStatus::Error(message) => (Some(format!("Error: {message}")), true, false),
+        ExecStatus::Aborted => (Some("Command aborted".to_string()), true, ToolEnd::Aborted),
+        ExecStatus::Error(message) => (Some(format!("Error: {message}")), true, ToolEnd::Done),
+        ExecStatus::Gone => (
+            Some(format!("Error: {SANDBOX_GONE}")),
+            true,
+            ToolEnd::SandboxGone,
+        ),
     };
 
     if let Some(suffix) = suffix {
@@ -108,7 +119,7 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
             is_error,
             duration_ms: None,
         },
-        aborted,
+        end,
     }
 }
 

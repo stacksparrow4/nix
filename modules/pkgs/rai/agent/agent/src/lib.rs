@@ -29,11 +29,26 @@ pub enum Outcome {
     Error(String),
 }
 
+pub const SANDBOX_GONE: &str = "sandbox exited";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolEnd {
+    Done,
+    Aborted,
+    SandboxGone,
+}
+
 pub struct Agent {
     pub provider: Arc<dyn Provider>,
-    pub sandbox: Arc<dyn Sandbox>,
-    pub system_prompt: String,
     pub max_turns: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct RunContext<'a> {
+    pub store: &'a dyn TurnStore,
+    pub sandbox: &'a dyn Sandbox,
+    pub system_prompt: &'a str,
+    pub cancel: &'a CancellationToken,
 }
 
 enum StreamEnd {
@@ -81,24 +96,20 @@ fn apply_snapshot(node: &mut Node, acc: &Accumulator, complete: bool) {
 }
 
 impl Agent {
-    pub async fn run(
-        &self,
-        store: &dyn TurnStore,
-        user_id: &str,
-        cancel: &CancellationToken,
-    ) -> Outcome {
-        match self.run_inner(store, user_id, cancel).await {
+    pub async fn run(&self, ctx: RunContext<'_>, user_id: &str) -> Outcome {
+        match self.run_inner(&ctx, user_id).await {
             Ok(outcome) => outcome,
             Err(e) => Outcome::Error(e),
         }
     }
 
-    async fn run_inner(
-        &self,
-        store: &dyn TurnStore,
-        user_id: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Outcome, String> {
+    async fn run_inner(&self, ctx: &RunContext<'_>, user_id: &str) -> Result<Outcome, String> {
+        let RunContext {
+            store,
+            sandbox,
+            system_prompt,
+            cancel,
+        } = *ctx;
         let mut leaf = user_id.to_string();
         let mut turns = 0usize;
 
@@ -121,7 +132,7 @@ impl Agent {
 
             let info = self.provider.info();
             let request = Request {
-                system: self.system_prompt.clone(),
+                system: system_prompt.to_string(),
                 messages: build_messages(&path),
                 tools: vec![bash::tool()],
             };
@@ -200,14 +211,28 @@ impl Agent {
                 }
 
                 let started = Instant::now();
-                let (mut result, aborted) = self.run_tool(&name, &args, cancel).await;
+                let (mut result, end) = self.run_tool(sandbox, &name, &args, cancel).await;
                 result.duration_ms = Some(started.elapsed().as_millis() as u64);
                 turn(&mut node).tool_results.insert(id, result);
 
-                if aborted {
-                    finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
-                    store.update_turn(&node).await?;
-                    return Ok(Outcome::Aborted);
+                match end {
+                    ToolEnd::Done => {}
+                    ToolEnd::Aborted => {
+                        finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
+                        store.update_turn(&node).await?;
+                        return Ok(Outcome::Aborted);
+                    }
+                    ToolEnd::SandboxGone => {
+                        let error = SANDBOX_GONE.to_string();
+                        finalize(
+                            &mut node,
+                            NodeStatus::Error,
+                            StopReason::Error,
+                            Some(error.clone()),
+                        );
+                        store.update_turn(&node).await?;
+                        return Ok(Outcome::Error(error));
+                    }
                 }
 
                 store.update_turn(&node).await?;
@@ -272,14 +297,15 @@ impl Agent {
 
     async fn run_tool(
         &self,
+        sandbox: &dyn Sandbox,
         name: &str,
         args: &serde_json::Value,
         cancel: &CancellationToken,
-    ) -> (ToolResult, bool) {
+    ) -> (ToolResult, ToolEnd) {
         match name {
             bash::NAME => {
-                let out = bash::run(&*self.sandbox, args, cancel).await;
-                (out.result, out.aborted)
+                let out = bash::run(sandbox, args, cancel).await;
+                (out.result, out.end)
             }
             other => (
                 ToolResult {
@@ -287,7 +313,7 @@ impl Agent {
                     is_error: true,
                     duration_ms: None,
                 },
-                false,
+                ToolEnd::Done,
             ),
         }
     }

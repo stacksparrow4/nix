@@ -1,4 +1,11 @@
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use async_trait::async_trait;
 use base64::prelude::*;
@@ -6,6 +13,7 @@ use rai_tools::{ABORTED, Message, Request, TIMEOUT_PREFIX};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
+    sync::mpsc,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +31,7 @@ pub enum ExecStatus {
     TimedOut(String),
     Aborted,
     Error(String),
+    Gone,
 }
 
 #[derive(Clone, Debug)]
@@ -67,13 +76,79 @@ pub trait Sandbox: Send + Sync {
     async fn exec(&self, req: ExecRequest, cancel: CancellationToken) -> ExecOutput;
 }
 
+type Calls = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>>;
+
 pub struct UnixSocketSandbox {
-    path: PathBuf,
+    out: mpsc::UnboundedSender<Request>,
+    calls: Calls,
+    next_id: AtomicU64,
+    closed: CancellationToken,
 }
 
 impl UnixSocketSandbox {
-    pub fn new(path: impl Into<PathBuf>) -> UnixSocketSandbox {
-        UnixSocketSandbox { path: path.into() }
+    pub async fn connect(path: &Path) -> std::io::Result<UnixSocketSandbox> {
+        let stream = UnixStream::connect(path).await?;
+        let (rd, mut wr) = stream.into_split();
+        let (out, mut out_rx) = mpsc::unbounded_channel::<Request>();
+        let calls: Calls = Arc::new(Mutex::new(HashMap::new()));
+        let closed = CancellationToken::new();
+
+        let writer_closed = closed.clone();
+        tokio::spawn(async move {
+            loop {
+                let request = tokio::select! {
+                    request = out_rx.recv() => request,
+                    _ = writer_closed.cancelled() => None,
+                };
+                let Some(request) = request else { break };
+                let mut line =
+                    serde_json::to_vec(&request).expect("Failed to serialize tool request");
+                line.push(b'\n');
+                if wr.write_all(&line).await.is_err() {
+                    break;
+                }
+            }
+            let _ = wr.shutdown().await;
+        });
+
+        let reader_calls = calls.clone();
+        let reader_closed = closed.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(rd).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let msg: Message = match serde_json::from_str(&line) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("bad message from tool bridge: {e}");
+                        continue;
+                    }
+                };
+                let (id, last) = match &msg {
+                    Message::Stdout { id, .. } | Message::Stderr { id, .. } => (*id, false),
+                    Message::Exit { id, .. } | Message::Error { id, .. } => (*id, true),
+                };
+                let mut calls = reader_calls.lock().unwrap();
+                if let Some(tx) = calls.get(&id) {
+                    let _ = tx.send(msg);
+                }
+                if last {
+                    calls.remove(&id);
+                }
+            }
+            reader_closed.cancel();
+            reader_calls.lock().unwrap().clear();
+        });
+
+        Ok(UnixSocketSandbox {
+            out,
+            calls,
+            next_id: AtomicU64::new(1),
+            closed,
+        })
+    }
+
+    pub fn closed(&self) -> CancellationToken {
+        self.closed.clone()
     }
 }
 
@@ -81,82 +156,52 @@ impl UnixSocketSandbox {
 impl Sandbox for UnixSocketSandbox {
     async fn exec(&self, req: ExecRequest, cancel: CancellationToken) -> ExecOutput {
         let mut buf = TailBuffer::default();
-
-        let stream = match UnixStream::connect(&self.path).await {
-            Ok(s) => s,
-            Err(e) => {
-                return buf.finish(ExecStatus::Error(format!(
-                    "tool bridge unavailable ({}): {e}",
-                    self.path.display()
-                )));
-            }
-        };
-        let (rd, mut wr) = stream.into_split();
-
-        let mut line = serde_json::to_string(&Request {
-            command: req.command,
-            timeout: req.timeout,
-        })
-        .expect("Failed to serialize tool request");
-        line.push('\n');
-        if let Err(e) = wr.write_all(line.as_bytes()).await {
-            return buf.finish(ExecStatus::Error(format!("tool bridge write failed: {e}")));
+        if self.closed.is_cancelled() {
+            return buf.finish(ExecStatus::Gone);
         }
 
-        let mut lines = BufReader::new(rd).lines();
-        let mut status: Option<ExecStatus> = None;
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        self.calls.lock().unwrap().insert(id, tx);
+        let _ = self.out.send(Request::Exec {
+            id,
+            command: req.command,
+            timeout: req.timeout,
+        });
 
-        loop {
-            let next = tokio::select! {
+        let status = loop {
+            let msg = tokio::select! {
+                biased;
                 _ = cancel.cancelled() => {
-                    let _ = wr.shutdown().await;
-                    return buf.finish(ExecStatus::Aborted);
+                    self.calls.lock().unwrap().remove(&id);
+                    let _ = self.out.send(Request::Abort { id });
+                    break ExecStatus::Aborted;
                 }
-                next = lines.next_line() => next,
-            };
-
-            let line = match next {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(e) => {
-                    status = Some(ExecStatus::Error(format!("tool bridge read failed: {e}")));
-                    break;
-                }
-            };
-
-            let msg: Message = match serde_json::from_str(&line) {
-                Ok(m) => m,
-                Err(_) => {
-                    status = Some(ExecStatus::Error(format!(
-                        "bad message from tool bridge: {}",
-                        line.chars().take(200).collect::<String>()
-                    )));
-                    continue;
-                }
+                msg = rx.recv() => msg,
+                _ = self.closed.cancelled() => break ExecStatus::Gone,
             };
 
             match msg {
-                Message::Stdout { data } | Message::Stderr { data } => {
+                None => break ExecStatus::Gone,
+                Some(Message::Stdout { data, .. } | Message::Stderr { data, .. }) => {
                     if let Ok(bytes) = BASE64_STANDARD.decode(data) {
                         buf.push(&bytes);
                     }
                 }
-                Message::Exit { code } => status = Some(ExecStatus::Exited(code)),
-                Message::Error { message } => {
-                    status = Some(if message.starts_with(TIMEOUT_PREFIX) {
+                Some(Message::Exit { code, .. }) => break ExecStatus::Exited(code),
+                Some(Message::Error { message, .. }) => {
+                    break if message.starts_with(TIMEOUT_PREFIX) {
                         ExecStatus::TimedOut(message)
                     } else if message == ABORTED {
                         ExecStatus::Aborted
                     } else {
                         ExecStatus::Error(message)
-                    });
+                    };
                 }
             }
-        }
+        };
 
-        buf.finish(status.unwrap_or_else(|| {
-            ExecStatus::Error("tool bridge closed without a result".to_string())
-        }))
+        buf.finish(status)
     }
 }
 

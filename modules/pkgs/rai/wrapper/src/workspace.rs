@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 pub struct Workspace {
     pub name: String,
     pub dir: PathBuf,
+    pub cwd: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -26,11 +27,12 @@ impl Workspace {
         let workspace = Workspace {
             dir: root.join(&name),
             name,
+            cwd,
         };
 
         workspace.ensure_dirs()?;
 
-        if let Some(cwd) = cwd {
+        if let Some(cwd) = &workspace.cwd {
             fs::write(workspace.dir.join("cwd"), cwd.as_os_str().as_encoded_bytes())
                 .map_err(|e| format!("Failed to write workspace info: {e}"))?;
         }
@@ -39,7 +41,7 @@ impl Workspace {
     }
 
     fn ensure_dirs(&self) -> Result<(), String> {
-        for dir in [self.db_dir(), self.run_dir()] {
+        for dir in [self.db_dir(), self.run_dir(), self.sandboxes_dir()] {
             fs::create_dir_all(&dir)
                 .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
         }
@@ -52,6 +54,18 @@ impl Workspace {
 
     pub fn run_dir(&self) -> PathBuf {
         self.dir.join("run")
+    }
+
+    pub fn sandboxes_dir(&self) -> PathBuf {
+        self.dir.join("sandboxes")
+    }
+
+    pub fn sandbox_dir(&self, id: &str) -> PathBuf {
+        self.sandboxes_dir().join(id)
+    }
+
+    pub fn sandbox_meta(&self, id: &str) -> PathBuf {
+        self.sandboxes_dir().join(format!("{id}.json"))
     }
 
     pub fn socket(&self) -> PathBuf {

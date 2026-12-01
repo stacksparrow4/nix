@@ -377,6 +377,45 @@ impl GenerationState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    Ro,
+    Rw,
+    RwGit,
+    Session,
+}
+
+impl SandboxMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SandboxMode::Ro => "ro",
+            SandboxMode::Rw => "rw",
+            SandboxMode::RwGit => "rw_git",
+            SandboxMode::Session => "session",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SandboxMode> {
+        Some(match s {
+            "ro" => SandboxMode::Ro,
+            "rw" => SandboxMode::Rw,
+            "rw_git" => SandboxMode::RwGit,
+            "session" => SandboxMode::Session,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SandboxMode::Ro => "ro",
+            SandboxMode::Rw => "rw",
+            SandboxMode::RwGit => "rw+git",
+            SandboxMode::Session => "session",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Generation {
     pub id: String,
@@ -384,6 +423,8 @@ pub struct Generation {
     pub leaf_node_id: NodeId,
     pub state: GenerationState,
     pub model: String,
+    pub sandbox_id: String,
+    pub sandbox_mode: SandboxMode,
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub error: Option<String>,

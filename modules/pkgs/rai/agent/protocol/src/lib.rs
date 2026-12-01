@@ -1,5 +1,5 @@
-use rai_ai::{ModelInfo, StreamEvent};
-use rai_tree::{Generation, Node, NodeId, NodeSummary};
+use rai_ai::ModelInfo;
+use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -18,12 +18,35 @@ pub enum Request {
     PathSummaries { node: NodeId },
     Node { id: NodeId },
     Search { query: String },
-    InsertNode { node: Node, generation: Option<String> },
-    UpdateNode { node: Node },
-    InsertGeneration { generation: Generation },
-    UpdateGeneration { generation: Generation },
-    Stream { request: rai_ai::Request },
-    Cancel { stream: u64 },
+    Attach { session: Option<String> },
+    Submit {
+        parent: Option<NodeId>,
+        text: String,
+        sandbox: String,
+    },
+    Abort { generation: String },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxState {
+    Starting,
+    Ready,
+    Gone,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxInfo {
+    pub id: String,
+    pub mode: SandboxMode,
+    pub state: SandboxState,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Submitted {
+    pub user: Node,
+    pub generation: Generation,
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -40,6 +63,8 @@ pub enum Response {
     Exchange(ExchangeView),
     Path(Vec<Node>),
     Node(Option<Node>),
+    Sandboxes(Vec<SandboxInfo>),
+    Submitted(Submitted),
     Ok,
 }
 
@@ -50,6 +75,8 @@ pub enum Event {
     NodeUpdated(Node),
     GenerationStarted(Generation),
     GenerationFinished(Generation),
+    SandboxReady(SandboxInfo),
+    SandboxGone(SandboxInfo),
     Resync,
 }
 
@@ -67,10 +94,6 @@ pub enum ServerMsg {
     Response {
         id: u64,
         result: Result<Response, String>,
-    },
-    Stream {
-        id: u64,
-        event: StreamEvent,
     },
     Event {
         event: Event,

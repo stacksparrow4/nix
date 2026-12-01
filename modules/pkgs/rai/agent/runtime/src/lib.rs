@@ -1,3 +1,4 @@
+mod sandboxes;
 mod server;
 mod writer;
 
@@ -7,30 +8,44 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rai_ai::{ModelInfo, Provider, Request, StreamEvent};
-use rai_protocol::Event;
-use rai_tree::{Body, Generation, GenerationState, Node, Store, now_ms};
-use tokio::sync::{broadcast, mpsc};
+use async_trait::async_trait;
+use rai_agent::{Agent, Outcome, RunContext, TurnStore};
+use rai_ai::{ModelInfo, Provider};
+use rai_protocol::{Event, SandboxInfo, Submitted};
+use rai_sandbox::UnixSocketSandbox;
+use rai_tree::{
+    Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserPayload,
+    new_id, now_ms,
+};
+use tokio::sync::{Notify, broadcast};
+use tokio_util::sync::CancellationToken;
 
 pub use server::serve;
+use sandboxes::SandboxPool;
 use writer::{ReadPool, Writer};
 
 const EVENT_CAPACITY: usize = 1024;
+const MAX_TURNS: usize = 200;
+const OTHER_SESSION: &str =
+    "Earlier turns ran in another session sandbox; their files are not available here";
 
 pub type ConnId = u64;
 
 struct Running {
     info: Generation,
-    conn: ConnId,
+    cancel: CancellationToken,
 }
 
 struct Inner {
     workspace: String,
-    provider: Arc<dyn Provider>,
+    system_prompt: String,
+    agent: Agent,
     writer: Writer,
     readers: Arc<ReadPool>,
     events: broadcast::Sender<Event>,
     gens: Mutex<HashMap<String, Running>>,
+    sandboxes: Arc<SandboxPool>,
+    finished: Notify,
 }
 
 #[derive(Clone)]
@@ -41,7 +56,9 @@ pub struct Runtime {
 impl Runtime {
     pub fn start(
         db_path: PathBuf,
+        sandbox_dir: PathBuf,
         workspace: String,
+        system_prompt: String,
         provider: Arc<dyn Provider>,
     ) -> Result<Runtime, String> {
         let store = Store::open(&db_path)?;
@@ -52,15 +69,23 @@ impl Runtime {
 
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let (writer, _thread) = Writer::spawn(store, events.clone());
+        let sandboxes = SandboxPool::new(sandbox_dir, events.clone());
+        tokio::spawn(sandboxes.clone().run());
 
         Ok(Runtime {
             inner: Arc::new(Inner {
                 workspace,
-                provider,
+                system_prompt,
+                agent: Agent {
+                    provider,
+                    max_turns: MAX_TURNS,
+                },
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
                 events,
                 gens: Mutex::new(HashMap::new()),
+                sandboxes,
+                finished: Notify::new(),
             }),
         })
     }
@@ -70,7 +95,7 @@ impl Runtime {
     }
 
     pub fn model(&self) -> ModelInfo {
-        self.inner.provider.info()
+        self.inner.agent.provider.info()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -87,8 +112,12 @@ impl Runtime {
             .collect()
     }
 
-    pub fn stream(&self, request: &Request) -> mpsc::Receiver<Result<StreamEvent, String>> {
-        self.inner.provider.stream(request)
+    pub fn running(&self) -> usize {
+        self.inner.gens.lock().unwrap().len()
+    }
+
+    pub async fn generation_finished(&self) {
+        self.inner.finished.notified().await
     }
 
     pub async fn read<T: Send + 'static>(
@@ -101,7 +130,23 @@ impl Runtime {
             .map_err(|e| format!("read task failed: {e}"))?
     }
 
-    pub async fn insert_node(&self, node: Node, generation: Option<String>) -> Result<Node, String> {
+    pub async fn attach(
+        &self,
+        conn: ConnId,
+        session: Option<String>,
+    ) -> Result<Vec<SandboxInfo>, String> {
+        self.inner.sandboxes.attach(conn, session).await
+    }
+
+    pub fn session_of(&self, conn: ConnId) -> Option<String> {
+        self.inner.sandboxes.session_of(conn)
+    }
+
+    pub fn disconnect(&self, conn: ConnId) {
+        self.inner.sandboxes.detach(conn);
+    }
+
+    async fn insert_node(&self, node: Node, generation: Option<String>) -> Result<Node, String> {
         let gen_id = generation.clone();
         let node = self
             .inner
@@ -125,7 +170,7 @@ impl Runtime {
         Ok(node)
     }
 
-    pub async fn update_node(&self, node: Node) -> Result<(), String> {
+    async fn update_node(&self, node: Node) -> Result<(), String> {
         self.inner
             .writer
             .run(move |s| {
@@ -135,93 +180,181 @@ impl Runtime {
             .await
     }
 
-    pub async fn insert_generation(&self, conn: ConnId, generation: Generation) -> Result<(), String> {
+    async fn other_session(&self, parent: Option<NodeId>, sandbox_id: &str) -> Option<String> {
+        let parent = parent?;
+        let previous = self
+            .read(move |s| match s.node(&parent)? {
+                Some(node) => s.generation_for_user(&node.exchange_root_id),
+                None => Ok(None),
+            })
+            .await
+            .ok()??;
+        (previous.sandbox_id != sandbox_id).then(|| OTHER_SESSION.to_string())
+    }
+
+    pub async fn submit(
+        &self,
+        conn: ConnId,
+        parent: Option<NodeId>,
+        text: String,
+        sandbox_id: String,
+    ) -> Result<Submitted, String> {
+        let (sandbox, mode) = self.inner.sandboxes.get(conn, &sandbox_id)?;
+
+        let notice = if mode == SandboxMode::Session {
+            self.other_session(parent.clone(), &sandbox_id).await
+        } else {
+            None
+        };
+
+        let id = new_id();
+        let user = self
+            .insert_node(
+                Node {
+                    id: id.clone(),
+                    parent_id: parent,
+                    body: Body::User(UserPayload { text }),
+                    status: NodeStatus::Complete,
+                    stop_reason: None,
+                    exchange_root_id: id.clone(),
+                    fork_kind: None,
+                    created_at: now_ms(),
+                },
+                None,
+            )
+            .await?;
+
+        let generation = Generation {
+            id: new_id(),
+            root_user_id: id.clone(),
+            leaf_node_id: id,
+            state: GenerationState::Running,
+            model: self.model().model,
+            sandbox_id,
+            sandbox_mode: mode,
+            started_at: now_ms(),
+            finished_at: None,
+            error: None,
+        };
+
+        let cancel = CancellationToken::new();
         self.inner.gens.lock().unwrap().insert(
             generation.id.clone(),
             Running {
                 info: generation.clone(),
-                conn,
+                cancel: cancel.clone(),
             },
         );
+        let started = generation.clone();
+        let result = self
+            .inner
+            .writer
+            .run(move |s| {
+                s.insert_generation(&started)?;
+                Ok(((), vec![Event::GenerationStarted(started)]))
+            })
+            .await;
+        if let Err(e) = result {
+            self.inner.gens.lock().unwrap().remove(&generation.id);
+            self.inner.finished.notify_one();
+            return Err(e);
+        }
+
+        tokio::spawn(self.clone().run_generation(generation.clone(), sandbox, cancel));
+
+        Ok(Submitted {
+            user,
+            generation,
+            notice,
+        })
+    }
+
+    pub fn abort(&self, generation: &str) -> Result<(), String> {
+        match self.inner.gens.lock().unwrap().get(generation) {
+            Some(running) => {
+                running.cancel.cancel();
+                Ok(())
+            }
+            None => Err("Generation is not running".to_string()),
+        }
+    }
+
+    async fn run_generation(
+        self,
+        mut generation: Generation,
+        sandbox: Arc<UnixSocketSandbox>,
+        cancel: CancellationToken,
+    ) {
+        let store = LocalStore {
+            rt: self.clone(),
+            generation: generation.id.clone(),
+            leaf: Mutex::new(generation.leaf_node_id.clone()),
+        };
+        let outcome = self
+            .inner
+            .agent
+            .run(
+                RunContext {
+                    store: &store,
+                    sandbox: &*sandbox,
+                    system_prompt: &self.inner.system_prompt,
+                    cancel: &cancel,
+                },
+                &generation.root_user_id,
+            )
+            .await;
+        drop(sandbox);
+
+        generation.leaf_node_id = store.leaf.into_inner().unwrap();
+        generation.finished_at = Some(now_ms());
+        match outcome {
+            Outcome::Done => generation.state = GenerationState::Done,
+            Outcome::Aborted => generation.state = GenerationState::Aborted,
+            Outcome::Error(e) => {
+                generation.state = GenerationState::Error;
+                generation.error = Some(e);
+            }
+        }
+
+        self.inner.gens.lock().unwrap().remove(&generation.id);
         let id = generation.id.clone();
         let result = self
             .inner
             .writer
             .run(move |s| {
-                s.insert_generation(&generation)?;
-                Ok(((), vec![Event::GenerationStarted(generation)]))
+                s.update_generation(&generation)?;
+                Ok(((), vec![Event::GenerationFinished(generation)]))
             })
             .await;
-        if result.is_err() {
-            self.inner.gens.lock().unwrap().remove(&id);
+        if let Err(e) = result {
+            eprintln!("failed to finish generation {id}: {e}");
         }
-        result
+        self.inner.finished.notify_one();
+    }
+}
+
+struct LocalStore {
+    rt: Runtime,
+    generation: String,
+    leaf: Mutex<NodeId>,
+}
+
+#[async_trait]
+impl TurnStore for LocalStore {
+    async fn path(&self, leaf: &str) -> Result<Vec<Node>, String> {
+        let leaf = leaf.to_string();
+        self.rt.read(move |s| s.path(&leaf)).await
     }
 
-    pub async fn update_generation(&self, generation: Generation) -> Result<(), String> {
-        {
-            let mut gens = self.inner.gens.lock().unwrap();
-            if generation.state == GenerationState::Running {
-                if let Some(g) = gens.get_mut(&generation.id) {
-                    g.info = generation.clone();
-                }
-            } else {
-                gens.remove(&generation.id);
-            }
-        }
-        self.inner
-            .writer
-            .run(move |s| {
-                s.update_generation(&generation)?;
-                let events = if generation.state == GenerationState::Running {
-                    vec![]
-                } else {
-                    vec![Event::GenerationFinished(generation)]
-                };
-                Ok(((), events))
-            })
-            .await
+    async fn insert_turn(&self, node: &Node) -> Result<(), String> {
+        self.rt
+            .insert_node(node.clone(), Some(self.generation.clone()))
+            .await?;
+        *self.leaf.lock().unwrap() = node.id.clone();
+        Ok(())
     }
 
-    pub async fn disconnect(&self, conn: ConnId) {
-        let orphaned: Vec<Generation> = {
-            let mut gens = self.inner.gens.lock().unwrap();
-            let ids: Vec<String> = gens
-                .iter()
-                .filter(|(_, g)| g.conn == conn)
-                .map(|(id, _)| id.clone())
-                .collect();
-            ids.iter()
-                .filter_map(|id| gens.remove(id))
-                .map(|g| g.info)
-                .collect()
-        };
-
-        for generation in orphaned {
-            let id = generation.id.clone();
-            let result = self
-                .inner
-                .writer
-                .run(move |s| {
-                    let mut generation = generation;
-                    let mut events = vec![];
-                    if let Some(mut leaf) = s.node(&generation.leaf_node_id)?
-                        && leaf.status.is_running()
-                    {
-                        leaf.mark_aborted();
-                        s.update_node(&leaf)?;
-                        events.push(Event::NodeUpdated(leaf));
-                    }
-                    generation.state = GenerationState::Aborted;
-                    generation.finished_at = Some(now_ms());
-                    s.update_generation(&generation)?;
-                    events.push(Event::GenerationFinished(generation));
-                    Ok(((), events))
-                })
-                .await;
-            if let Err(e) = result {
-                eprintln!("failed to abort generation {id}: {e}");
-            }
-        }
+    async fn update_turn(&self, node: &Node) -> Result<(), String> {
+        self.rt.update_node(node.clone()).await
     }
 }

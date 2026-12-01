@@ -4,8 +4,8 @@ use rai_ai::StopReason;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
-    Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, TurnPayload,
-    UserPayload, now_ms,
+    Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, SandboxMode,
+    TurnPayload, UserPayload, now_ms,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -14,7 +14,7 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("database error: {e}")
 }
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE nodes(
@@ -38,11 +38,14 @@ CREATE TABLE generations(
   leaf_node_id TEXT NOT NULL,
   state        TEXT NOT NULL,
   model        TEXT NOT NULL,
+  sandbox_id   TEXT NOT NULL,
+  sandbox_mode TEXT NOT NULL,
   started_at   INTEGER NOT NULL,
   finished_at  INTEGER NULL,
   error        TEXT NULL
 );
 CREATE INDEX generations_state ON generations(state);
+CREATE INDEX generations_root ON generations(root_user_id);
 ";
 
 fn cols(prefix: &str) -> String {
@@ -100,17 +103,29 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
     })
 }
 
+const GENERATION_COLS: &str = "id, root_user_id, leaf_node_id, state, model, sandbox_id, sandbox_mode, started_at, finished_at, error";
+
 fn row_to_generation(row: &Row) -> rusqlite::Result<Generation> {
     let state: String = row.get(3)?;
+    let mode: String = row.get(6)?;
+    let sandbox_mode = SandboxMode::parse(&mode).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            6,
+            rusqlite::types::Type::Text,
+            format!("unknown sandbox mode {mode}").into(),
+        )
+    })?;
     Ok(Generation {
         id: row.get(0)?,
         root_user_id: row.get(1)?,
         leaf_node_id: row.get(2)?,
         state: GenerationState::parse(&state).unwrap_or(GenerationState::Interrupted),
         model: row.get(4)?,
-        started_at: row.get(5)?,
-        finished_at: row.get(6)?,
-        error: row.get(7)?,
+        sandbox_id: row.get(5)?,
+        sandbox_mode,
+        started_at: row.get(7)?,
+        finished_at: row.get(8)?,
+        error: row.get(9)?,
     })
 }
 
@@ -361,14 +376,16 @@ impl Store {
     pub fn insert_generation(&self, g: &Generation) -> Result<()> {
         self.conn
             .execute(
-                "INSERT INTO generations(id, root_user_id, leaf_node_id, state, model, started_at, finished_at, error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO generations(id, root_user_id, leaf_node_id, state, model, sandbox_id, sandbox_mode, started_at, finished_at, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     g.id,
                     g.root_user_id,
                     g.leaf_node_id,
                     g.state.as_str(),
                     g.model,
+                    g.sandbox_id,
+                    g.sandbox_mode.as_str(),
                     g.started_at,
                     g.finished_at,
                     g.error
@@ -391,9 +408,22 @@ impl Store {
     pub fn generation(&self, id: &str) -> Result<Option<Generation>> {
         self.conn
             .query_row(
-                "SELECT id, root_user_id, leaf_node_id, state, model, started_at, finished_at, error
-                 FROM generations WHERE id = ?1",
+                &format!("SELECT {GENERATION_COLS} FROM generations WHERE id = ?1"),
                 [id],
+                row_to_generation,
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    pub fn generation_for_user(&self, user_id: &str) -> Result<Option<Generation>> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {GENERATION_COLS} FROM generations WHERE root_user_id = ?1
+                     ORDER BY started_at DESC LIMIT 1"
+                ),
+                [user_id],
                 row_to_generation,
             )
             .optional()

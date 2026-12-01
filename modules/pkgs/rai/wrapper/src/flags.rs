@@ -1,36 +1,65 @@
 use crate::Args;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CwdMode {
-    Rw,
+pub enum Mode {
     Ro,
+    Rw,
+    RwGit,
+    Session,
+}
+
+impl Mode {
+    pub const SHARED: [Mode; 3] = [Mode::Ro, Mode::Rw, Mode::RwGit];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Ro => "ro",
+            Mode::Rw => "rw",
+            Mode::RwGit => "rw_git",
+            Mode::Session => "session",
+        }
+    }
+
+    pub fn shared_id(self) -> &'static str {
+        match self {
+            Mode::Ro => "ro",
+            Mode::Rw => "rw",
+            Mode::RwGit => "rw-git",
+            Mode::Session => unreachable!("session sandboxes have random ids"),
+        }
+    }
+
+    pub fn box_args(self) -> &'static [&'static str] {
+        match self {
+            Mode::Ro => &["--ro-cwd"],
+            Mode::Rw => &["--cwd", "--ro-git"],
+            Mode::RwGit => &["--cwd"],
+            Mode::Session => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Flags {
-    pub cwd: Option<CwdMode>,
-    pub git: bool,
+    pub mode: Mode,
 }
 
 impl Flags {
     pub fn from_args(args: &Args) -> Flags {
-        let cwd = if args.cwd {
-            Some(CwdMode::Rw)
+        let mode = if args.git {
+            Mode::RwGit
+        } else if args.cwd {
+            Mode::Rw
         } else if args.ro_cwd {
-            Some(CwdMode::Ro)
+            Mode::Ro
         } else {
-            None
+            Mode::Session
         };
 
-        Flags { cwd, git: args.git }
+        Flags { mode }
     }
 
-    pub fn tool_sandbox_args(&self) -> Vec<String> {
-        match self.cwd {
-            Some(CwdMode::Rw) if self.git => vec!["--cwd".to_string()],
-            Some(CwdMode::Rw) => vec!["--cwd".to_string(), "--ro-git".to_string()],
-            Some(CwdMode::Ro) => vec!["--ro-cwd".to_string()],
-            None => vec![],
-        }
+    pub fn share_cwd(&self) -> bool {
+        self.mode != Mode::Session
     }
 }

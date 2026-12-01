@@ -4,9 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rai_client::{CancellationToken, Connection, Incoming, Runner, Submitted};
-use rai_protocol::{Event, Hello, Request, Response};
-use rai_tree::{AssistantBlock, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary};
+use rai_client::{Connection, Incoming};
+use rai_protocol::{Event, Hello, Request, Response, SandboxInfo, SandboxState, Submitted};
+use rai_tree::{
+    AssistantBlock, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary,
+    SandboxMode,
+};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -39,6 +42,8 @@ enum Pending {
     Path(NodeId),
     Search,
     EditResend,
+    Attach,
+    Abort,
 }
 
 pub enum Local {
@@ -115,10 +120,12 @@ impl Cache {
 
 pub struct App {
     conn: Arc<Connection>,
-    runner: Runner,
     local: UnboundedSender<Local>,
     pending: HashMap<u64, Pending>,
-    own: HashMap<String, CancellationToken>,
+    session: Option<String>,
+    default_mode: SandboxMode,
+    pub sandboxes: Vec<SandboxInfo>,
+    pub sandbox: Option<String>,
     pub keymap: Keymap,
     pub mode: Mode,
     pub detailed: bool,
@@ -150,15 +157,18 @@ pub struct App {
 impl App {
     pub fn new(
         conn: Arc<Connection>,
-        runner: Runner,
         local: UnboundedSender<Local>,
+        session: Option<String>,
+        default_mode: SandboxMode,
     ) -> App {
         App {
             conn,
-            runner,
             local,
             pending: HashMap::new(),
-            own: HashMap::new(),
+            session,
+            default_mode,
+            sandboxes: vec![],
+            sandbox: None,
             keymap: Keymap::new(),
             mode: Mode::Insert,
             detailed: false,
@@ -215,7 +225,76 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        !self.own.is_empty() || self.conv.nodes.last().is_some_and(|n| n.status.is_running())
+        self.viewed_generation().is_some()
+            || self.conv.nodes.last().is_some_and(|n| n.status.is_running())
+    }
+
+    fn viewed_generation(&self) -> Option<String> {
+        let last = self.conv.nodes.last()?;
+        self.gens
+            .values()
+            .find(|g| g.leaf_node_id == last.id)
+            .map(|g| g.id.clone())
+    }
+
+    pub fn selected_sandbox(&self) -> Option<&SandboxInfo> {
+        let id = self.sandbox.as_ref()?;
+        self.sandboxes.iter().find(|s| &s.id == id)
+    }
+
+    fn pick_default_sandbox(&mut self) {
+        if self.selected_sandbox().is_some() {
+            return;
+        }
+        self.sandbox = self
+            .sandboxes
+            .iter()
+            .find(|s| s.mode == self.default_mode)
+            .or_else(|| self.sandboxes.first())
+            .map(|s| s.id.clone());
+    }
+
+    fn cycle_sandbox(&mut self) {
+        if self.sandboxes.is_empty() {
+            self.error("No sandboxes available");
+            return;
+        }
+        let pos = self
+            .sandbox
+            .as_ref()
+            .and_then(|id| self.sandboxes.iter().position(|s| &s.id == id));
+        let next = pos.map_or(0, |p| (p + 1) % self.sandboxes.len());
+        let label = self.sandboxes[next].mode.label();
+        self.sandbox = Some(self.sandboxes[next].id.clone());
+        self.info(format!("Sandbox: {label}"));
+    }
+
+    fn sandbox_event(&mut self, info: SandboxInfo) {
+        let state = info.state;
+        let mode = info.mode;
+        match self.sandboxes.iter_mut().find(|s| s.id == info.id) {
+            Some(existing) => *existing = info,
+            None => {
+                self.sandboxes.push(info);
+                self.sandboxes.sort_by_key(|s| s.mode as u8);
+            }
+        }
+        self.pick_default_sandbox();
+        if state == SandboxState::Gone {
+            if mode == SandboxMode::Session {
+                self.error("Sandbox gone");
+            } else {
+                self.error(format!("Sandbox {} exited, restarting", mode.label()));
+            }
+        }
+    }
+
+    fn abort_viewed(&mut self) -> bool {
+        let Some(id) = self.viewed_generation() else {
+            return false;
+        };
+        self.send(Request::Abort { generation: id }, Pending::Abort);
+        true
     }
 
     fn track(&mut self, node: &Node) {
@@ -381,6 +460,12 @@ impl App {
             .collect();
         self.children_of(None);
         self.load_path();
+        self.send(
+            Request::Attach {
+                session: self.session.clone(),
+            },
+            Pending::Attach,
+        );
     }
 
     pub fn on_incoming(&mut self, msg: Incoming) -> Option<String> {
@@ -418,10 +503,10 @@ impl App {
         let Submitted {
             user,
             generation,
-            cancel,
+            notice,
         } = submitted;
-        if !self.finished_leaf.contains_key(&generation.id) {
-            self.own.insert(generation.id.clone(), cancel);
+        if let Some(notice) = notice {
+            self.info(notice);
         }
         self.tps_track = Some(TpsTrack {
             root: user.id.clone(),
@@ -525,6 +610,10 @@ impl App {
                     self.editor.set(text);
                 }
             }
+            (Pending::Attach, Ok(Response::Sandboxes(list))) => {
+                self.sandboxes = list;
+                self.pick_default_sandbox();
+            }
             (_, Err(e)) => self.error(e),
             _ => {}
         }
@@ -543,7 +632,6 @@ impl App {
             }
             Event::GenerationFinished(g) => {
                 self.gens.remove(&g.id);
-                self.own.remove(&g.id);
                 self.finished_leaf.insert(g.id.clone(), g.leaf_node_id.clone());
                 if g.state == GenerationState::Error {
                     let error = g.error.unwrap_or_else(|| "Generation failed".to_string());
@@ -557,6 +645,7 @@ impl App {
                     }
                 }
             }
+            Event::SandboxReady(info) | Event::SandboxGone(info) => self.sandbox_event(info),
             Event::Resync => {
                 self.cache.clear();
                 self.children_of(None);
@@ -690,10 +779,7 @@ impl App {
     }
 
     fn abort(&mut self) {
-        if !self.own.is_empty() {
-            for cancel in self.own.values() {
-                cancel.cancel();
-            }
+        if self.abort_viewed() {
             self.last_ctrl_c = None;
             return;
         }
@@ -728,10 +814,9 @@ impl App {
                 }
             }
             Action::Interrupt => {
-                for cancel in self.own.values() {
-                    cancel.cancel();
-                }
+                self.abort_viewed();
             }
+            Action::CycleSandbox => self.cycle_sandbox(),
             Action::ToggleTools => {
                 self.expanded = !self.expanded;
                 self.redraw_chat();
@@ -887,8 +972,8 @@ impl App {
         if self.editor.text().trim().is_empty() {
             return;
         }
-        if !self.own.is_empty() {
-            self.error("A generation is already running (Ctrl-C aborts it)");
+        if self.viewed_generation().is_some() {
+            self.error("A generation is running on this branch (Ctrl-C aborts it)");
             return;
         }
         if let Some(last) = self.conv.nodes.last()
@@ -902,12 +987,36 @@ impl App {
             self.error("Conversation is still loading");
             return;
         }
+        let Some(sandbox) = self.selected_sandbox().cloned() else {
+            self.error("No sandbox available");
+            return;
+        };
+        match (sandbox.state, sandbox.mode) {
+            (SandboxState::Ready, _) => {}
+            (SandboxState::Gone, SandboxMode::Session) => {
+                self.error("Sandbox gone");
+                return;
+            }
+            _ => {
+                self.error("Sandbox starting");
+                return;
+            }
+        }
         let text = self.editor.take();
-        let runner = self.runner.clone();
+        let conn = self.conn.clone();
         let local = self.local.clone();
         let parent = self.cursor.clone();
         tokio::spawn(async move {
-            let result = runner.submit(parent, text.clone()).await;
+            let request = Request::Submit {
+                parent,
+                text: text.clone(),
+                sandbox: sandbox.id,
+            };
+            let result = match conn.request(request).await {
+                Ok(Response::Submitted(submitted)) => Ok(submitted),
+                Ok(other) => Err(format!("Unexpected response from server: {other:?}")),
+                Err(e) => Err(e),
+            };
             let _ = local.send(Local::Submitted { text, result });
         });
     }

@@ -8,8 +8,10 @@ mod client;
 mod flags;
 mod lock;
 mod prompt;
+mod sandbox;
+mod session;
+mod signals;
 mod supervisor;
-mod tools;
 mod volumes;
 mod workspace;
 
@@ -21,16 +23,16 @@ pub struct Args {
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
 
-    /// Share CWD
+    /// Share CWD, starting in the read-write sandbox
     #[arg(short, long, conflicts_with = "ro_cwd")]
     cwd: bool,
 
-    /// Share CWD read-only
+    /// Share CWD, starting in the read-only sandbox
     #[arg(long)]
     ro_cwd: bool,
 
-    /// Make .git writable when sharing CWD
-    #[arg(short, long, requires = "cwd")]
+    /// Share CWD, starting in the read-write sandbox with a writable .git
+    #[arg(short, long, conflicts_with = "ro_cwd")]
     git: bool,
 }
 
@@ -42,8 +44,10 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
-    if std::env::args().nth(1).as_deref() == Some(supervisor::SUBCOMMAND) {
-        return supervisor::run();
+    match std::env::args().nth(1).as_deref() {
+        Some(supervisor::SUBCOMMAND) => return supervisor::run(),
+        Some(session::SUBCOMMAND) => return session::run(),
+        _ => {}
     }
 
     let args = Args::parse();
@@ -56,6 +60,6 @@ fn run() -> Result<(), String> {
     }
 
     let flags = Flags::from_args(&args);
-    let workspace = Workspace::resolve(flags.cwd.is_some())?;
+    let workspace = Workspace::resolve(flags.share_cwd())?;
     client::launch(&workspace, &flags)
 }

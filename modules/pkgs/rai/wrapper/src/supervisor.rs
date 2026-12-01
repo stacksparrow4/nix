@@ -6,8 +6,7 @@ use std::{
         unix::{net::UnixStream, process::CommandExt},
     },
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -19,6 +18,9 @@ use tempfile::tempdir;
 use crate::{
     auth::Auth,
     client::hold_connection,
+    flags::Mode,
+    prompt::system_prompt,
+    sandbox, signals,
     volumes::{VolAccess, VolType, volume},
     workspace::Workspace,
 };
@@ -27,14 +29,79 @@ pub const SUBCOMMAND: &str = "__serve";
 const PLAN_ENV: &str = "RAI_SUPERVISOR_PLAN";
 const LOCK_FD: i32 = 3;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
-
-static STOP: AtomicBool = AtomicBool::new(false);
+const RESTART_MIN: Duration = Duration::from_secs(1);
+const RESTART_MAX: Duration = Duration::from_secs(30);
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SupervisorPlan {
     workspace: String,
     dir: PathBuf,
+    cwd: Option<PathBuf>,
+}
+
+struct Shared {
+    mode: Mode,
+    child: Option<Child>,
+    started: Instant,
+    delay: Duration,
+    next: Instant,
+}
+
+impl Shared {
+    fn new(mode: Mode) -> Shared {
+        Shared {
+            mode,
+            child: None,
+            started: Instant::now(),
+            delay: RESTART_MIN,
+            next: Instant::now(),
+        }
+    }
+
+    fn id(&self) -> &'static str {
+        self.mode.shared_id()
+    }
+
+    fn tick(&mut self, workspace: &Workspace) {
+        if let Some(child) = &mut self.child {
+            match child.try_wait() {
+                Ok(None) => return,
+                Ok(Some(status)) => eprintln!("sandbox {} exited ({status})", self.id()),
+                Err(e) => eprintln!("Failed to poll sandbox {}: {e}", self.id()),
+            }
+            self.child = None;
+            self.delay = if self.started.elapsed() > HEALTHY_RUN {
+                RESTART_MIN
+            } else {
+                (self.delay * 2).min(RESTART_MAX)
+            };
+            self.next = Instant::now() + self.delay;
+            return;
+        }
+
+        if Instant::now() < self.next {
+            return;
+        }
+
+        self.started = Instant::now();
+        match sandbox::spawn(workspace, self.id(), self.mode) {
+            Ok(child) => self.child = Some(child),
+            Err(e) => {
+                eprintln!("{e}");
+                self.delay = (self.delay * 2).min(RESTART_MAX);
+                self.next = Instant::now() + self.delay;
+            }
+        }
+    }
+
+    fn stop(&mut self, workspace: &Workspace) {
+        if let Some(child) = &mut self.child {
+            sandbox::terminate(child);
+        }
+        sandbox::cleanup(workspace, self.id());
+    }
 }
 
 pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, String> {
@@ -46,6 +113,7 @@ pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, Str
     let plan = serde_json::to_string(&SupervisorPlan {
         workspace: workspace.name.clone(),
         dir: workspace.dir.clone(),
+        cwd: workspace.cwd.clone(),
     })
     .expect("Failed to serialize supervisor plan");
 
@@ -116,10 +184,6 @@ pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, Str
     }
 }
 
-extern "C" fn on_signal(_: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
-}
-
 pub fn run() -> Result<(), String> {
     let lock = unsafe { File::from_raw_fd(LOCK_FD) };
     unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
@@ -129,13 +193,12 @@ pub fn run() -> Result<(), String> {
     )
     .map_err(|e| format!("Invalid supervisor plan: {e}"))?;
 
-    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
-    }
+    signals::install();
 
     let workspace = Workspace {
         name: plan.workspace,
         dir: plan.dir,
+        cwd: plan.cwd,
     };
 
     let agent = env::var("SPRRW_RAI_AGENT").map_err(|_| "SPRRW_RAI_AGENT is not set")?;
@@ -145,6 +208,7 @@ pub fn run() -> Result<(), String> {
     let config = json!({
         "role": "server",
         "workspace": workspace.name,
+        "system_prompt": system_prompt(workspace.cwd.is_some()),
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write server config: {e}"))?;
@@ -168,14 +232,35 @@ pub fn run() -> Result<(), String> {
         VolAccess::Rw,
         VolType::Dir,
     ))
+    .args(volume(
+        workspace.sandboxes_dir().display(),
+        "/rai/sandboxes",
+        VolAccess::Ro,
+        VolType::Dir,
+    ))
     .arg("--")
     .arg(agent)
     .env_remove(PLAN_ENV)
     .stdin(Stdio::null());
 
-    let mut server = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to start server sandbox: {e}"))?;
+    let mut shared: Vec<Shared> = if workspace.cwd.is_some() {
+        Mode::SHARED.into_iter().map(Shared::new).collect()
+    } else {
+        vec![]
+    };
+    for sandbox in &mut shared {
+        sandbox.tick(&workspace);
+    }
+
+    let mut server = match cmd.spawn() {
+        Ok(server) => server,
+        Err(e) => {
+            for sandbox in &mut shared {
+                sandbox.stop(&workspace);
+            }
+            return Err(format!("Failed to start server sandbox: {e}"));
+        }
+    };
 
     loop {
         match server.try_wait() {
@@ -190,15 +275,22 @@ pub fn run() -> Result<(), String> {
             }
         }
 
-        if STOP.load(Ordering::SeqCst) {
+        if signals::stopped() {
             unsafe { libc::kill(server.id() as i32, libc::SIGTERM) };
             let _ = server.wait();
             break;
         }
 
+        for sandbox in &mut shared {
+            sandbox.tick(&workspace);
+        }
+
         sleep(Duration::from_millis(100));
     }
 
+    for sandbox in &mut shared {
+        sandbox.stop(&workspace);
+    }
     let _ = fs::remove_file(workspace.socket());
     drop(lock);
     Ok(())

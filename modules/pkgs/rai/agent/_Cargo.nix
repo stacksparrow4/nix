@@ -5012,10 +5012,6 @@ rec {
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./cli; };
         dependencies = [
           {
-            name = "rai-agent";
-            packageId = "rai-agent";
-          }
-          {
             name = "rai-ai";
             packageId = "rai-ai";
           }
@@ -5028,8 +5024,8 @@ rec {
             packageId = "rai-runtime";
           }
           {
-            name = "rai-sandbox";
-            packageId = "rai-sandbox";
+            name = "rai-tree";
+            packageId = "rai-tree";
           }
           {
             name = "rai-tui";
@@ -5066,33 +5062,13 @@ rec {
         libName = "rai_client";
         dependencies = [
           {
-            name = "async-trait";
-            packageId = "async-trait";
-          }
-          {
-            name = "rai-agent";
-            packageId = "rai-agent";
-          }
-          {
-            name = "rai-ai";
-            packageId = "rai-ai";
-          }
-          {
             name = "rai-protocol";
             packageId = "rai-protocol";
-          }
-          {
-            name = "rai-tree";
-            packageId = "rai-tree";
           }
           {
             name = "tokio";
             packageId = "tokio";
             features = [ "rt-multi-thread" "macros" "net" "io-util" "sync" "time" "signal" ];
-          }
-          {
-            name = "tokio-util";
-            packageId = "tokio-util";
           }
         ];
 
@@ -5137,6 +5113,14 @@ rec {
         libName = "rai_runtime";
         dependencies = [
           {
+            name = "async-trait";
+            packageId = "async-trait";
+          }
+          {
+            name = "rai-agent";
+            packageId = "rai-agent";
+          }
+          {
             name = "rai-ai";
             packageId = "rai-ai";
           }
@@ -5145,13 +5129,30 @@ rec {
             packageId = "rai-protocol";
           }
           {
+            name = "rai-sandbox";
+            packageId = "rai-sandbox";
+          }
+          {
             name = "rai-tree";
             packageId = "rai-tree";
+          }
+          {
+            name = "serde";
+            packageId = "serde";
+            features = [ "derive" ];
+          }
+          {
+            name = "serde_json";
+            packageId = "serde_json";
           }
           {
             name = "tokio";
             packageId = "tokio";
             features = [ "rt-multi-thread" "macros" "net" "io-util" "sync" "time" "signal" ];
+          }
+          {
+            name = "tokio-util";
+            packageId = "tokio-util";
           }
         ];
 

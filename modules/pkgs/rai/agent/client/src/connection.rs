@@ -7,7 +7,6 @@ use std::{
     },
 };
 
-use rai_ai::StreamEvent;
 use rai_protocol::{ClientMsg, Event, Hello, Request, Response, ServerMsg, read_msg, write_msg};
 use tokio::{
     io::BufReader,
@@ -26,7 +25,6 @@ pub enum Incoming {
 
 enum Waiter {
     Reply(oneshot::Sender<Result<Response, String>>),
-    Stream(mpsc::UnboundedSender<Result<StreamEvent, String>>),
     Forward,
 }
 
@@ -89,38 +87,22 @@ impl Connection {
         Ok((Arc::new(conn), hello, in_rx))
     }
 
-    fn send_with(&self, request: Request, waiter: Option<Waiter>) -> u64 {
+    fn send_with(&self, request: Request, waiter: Waiter) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        if let Some(waiter) = waiter {
-            self.waiters.lock().unwrap().insert(id, waiter);
-        }
+        self.waiters.lock().unwrap().insert(id, waiter);
         let _ = self.out.send(ClientMsg { id, request });
         id
     }
 
     pub fn send(&self, request: Request) -> u64 {
-        self.send_with(request, Some(Waiter::Forward))
+        self.send_with(request, Waiter::Forward)
     }
 
     pub async fn request(&self, request: Request) -> Result<Response, String> {
         let (tx, rx) = oneshot::channel();
-        self.send_with(request, Some(Waiter::Reply(tx)));
+        self.send_with(request, Waiter::Reply(tx));
         rx.await
             .map_err(|_| "Server disconnected".to_string())?
-    }
-
-    pub fn stream(
-        &self,
-        request: rai_ai::Request,
-    ) -> (u64, mpsc::UnboundedReceiver<Result<StreamEvent, String>>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let id = self.send_with(Request::Stream { request }, Some(Waiter::Stream(tx)));
-        (id, rx)
-    }
-
-    pub fn cancel(&self, stream: u64) {
-        self.waiters.lock().unwrap().remove(&stream);
-        self.send_with(Request::Cancel { stream }, None);
     }
 }
 
@@ -130,21 +112,11 @@ fn route(waiters: &Waiters, incoming: &mpsc::UnboundedSender<Incoming>, msg: Ser
         ServerMsg::Event { event } => {
             let _ = incoming.send(Incoming::Event(event));
         }
-        ServerMsg::Stream { id, event } => {
-            if let Some(Waiter::Stream(tx)) = waiters.lock().unwrap().get(&id) {
-                let _ = tx.send(Ok(event));
-            }
-        }
         ServerMsg::Response { id, result } => {
             let waiter = waiters.lock().unwrap().remove(&id);
             match waiter {
                 Some(Waiter::Reply(tx)) => {
                     let _ = tx.send(result);
-                }
-                Some(Waiter::Stream(tx)) => {
-                    if let Err(e) = result {
-                        let _ = tx.send(Err(e));
-                    }
                 }
                 Some(Waiter::Forward) => {
                     let _ = incoming.send(Incoming::Response { id, result });

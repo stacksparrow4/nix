@@ -14,10 +14,7 @@ use tempfile::tempdir;
 
 use crate::{
     flags::Flags,
-    lock,
-    prompt::system_prompt,
-    supervisor,
-    tools::ToolSandbox,
+    lock, session, supervisor,
     volumes::{CREDENTIAL_VARS, VolAccess, VolType, volume},
     workspace::Workspace,
 };
@@ -26,19 +23,25 @@ const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 const START_ATTEMPTS: usize = 3;
 
 pub fn launch(workspace: &Workspace, flags: &Flags) -> Result<(), String> {
-    let log = workspace.tools_log_file();
-    let mut tools = ToolSandbox::spawn(flags, &log)?;
+    let mut session = match workspace.cwd {
+        Some(_) => None,
+        None => {
+            let id = session::new_id()?;
+            let child = session::spawn(workspace, &id)?;
+            Some((id, child))
+        }
+    };
 
     let launch_lock = lock::open(&workspace.launch_lock())?;
     lock::lock(&launch_lock)?;
     let hold = connect_or_start(workspace)?;
     drop(launch_lock);
 
-    tools
-        .wait_ready()
-        .map_err(|e| format!("{e}, see {}", log.display()))?;
+    if let Some((id, child)) = &mut session {
+        session::wait_ready(workspace, id, child)?;
+    }
 
-    let result = run_client(workspace, flags, &tools);
+    let result = run_client(workspace, flags, session.map(|(id, _)| id));
     let _ = hold.shutdown(Shutdown::Both);
     result
 }
@@ -87,7 +90,7 @@ fn drain(stream: UnixStream) -> UnixStream {
     stream
 }
 
-fn run_client(workspace: &Workspace, flags: &Flags, tools: &ToolSandbox) -> Result<(), String> {
+fn run_client(workspace: &Workspace, flags: &Flags, session: Option<String>) -> Result<(), String> {
     let agent = env::var("SPRRW_RAI_AGENT").map_err(|_| "SPRRW_RAI_AGENT is not set")?;
 
     let config_dir = tempdir().map_err(|e| format!("Failed to create config dir: {e}"))?;
@@ -95,7 +98,8 @@ fn run_client(workspace: &Workspace, flags: &Flags, tools: &ToolSandbox) -> Resu
     let config = json!({
         "role": "client",
         "socket": "/rai/run/server.sock",
-        "system_prompt": system_prompt(flags),
+        "session": session,
+        "mode": flags.mode.as_str(),
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write client config: {e}"))?;
@@ -111,12 +115,6 @@ fn run_client(workspace: &Workspace, flags: &Flags, tools: &ToolSandbox) -> Resu
         .args(volume(
             workspace.run_dir().display(),
             "/rai/run",
-            VolAccess::Ro,
-            VolType::Dir,
-        ))
-        .args(volume(
-            tools.dir().display(),
-            "/rai/tools",
             VolAccess::Ro,
             VolType::Dir,
         ))

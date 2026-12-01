@@ -23,6 +23,7 @@ pub enum Action {
     Submit,
     NewLine,
     YankMessage,
+    CycleSandbox,
     GraphParent,
     GraphChild,
     GraphNext,
@@ -47,6 +48,7 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (PROMPT, "<C-o>", ToggleTools),
     (PROMPT, "<C-t>", ToggleThinking),
     (PROMPT, "<C-x>", YankMessage),
+    (PROMPT, "<BackTab>", CycleSandbox),
     (&[Insert], "<Esc>", ToNormal),
     (&[Insert], "<CR>", Submit),
     (&[Insert], "<A-CR>", NewLine),
@@ -87,6 +89,10 @@ impl Key {
                 } else {
                     c
                 })
+            }
+            KeyCode::BackTab => {
+                mods.remove(KeyModifiers::SHIFT);
+                KeyCode::BackTab
             }
             other => other,
         };
@@ -129,6 +135,7 @@ fn parse(seq: &str) -> Vec<Key> {
                 "PageUp" => KeyCode::PageUp,
                 "PageDown" => KeyCode::PageDown,
                 "Tab" => KeyCode::Tab,
+                "BackTab" => KeyCode::BackTab,
                 "BS" => KeyCode::Backspace,
                 other => KeyCode::Char(other.chars().next().expect("empty key name")),
             };

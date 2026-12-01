@@ -1,7 +1,7 @@
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
-    net::Shutdown,
     os::{
         fd::{AsRawFd, RawFd},
         unix::{
@@ -24,14 +24,25 @@ use base64::prelude::*;
 use rai_tools::{ABORTED, Message, Request, TIMEOUT_PREFIX};
 use wait_timeout::ChildExt;
 
-fn send_msg(writer: &Mutex<UnixStream>, msg: Message) -> bool {
+const CONNECT_GRACE_MS: libc::c_int = 60_000;
+
+type Writer = Arc<Mutex<UnixStream>>;
+
+struct Job {
+    pgid: Option<i32>,
+    aborted: bool,
+}
+
+type Jobs = Arc<Mutex<HashMap<u64, Job>>>;
+
+fn send_msg(writer: &Writer, msg: Message) -> bool {
     let mut line = serde_json::to_string(&msg).expect("Failed to serialize message");
     line.push('\n');
     writer.lock().unwrap().write_all(line.as_bytes()).is_ok()
 }
 
-fn send_error(writer: &Mutex<UnixStream>, message: String) -> bool {
-    send_msg(writer, Message::Error { message })
+fn send_error(writer: &Writer, id: u64, message: String) -> bool {
+    send_msg(writer, Message::Error { id, message })
 }
 
 fn readable(fd: RawFd, timeout_ms: libc::c_int) -> bool {
@@ -45,8 +56,9 @@ fn readable(fd: RawFd, timeout_ms: libc::c_int) -> bool {
 
 fn stream_pipe<R: Read + AsRawFd>(
     mut reader: R,
-    wrap: fn(String) -> Message,
-    writer: &Mutex<UnixStream>,
+    id: u64,
+    wrap: fn(u64, String) -> Message,
+    writer: &Writer,
     stop: &AtomicBool,
 ) {
     let mut buf = [0u8; 65536];
@@ -62,7 +74,7 @@ fn stream_pipe<R: Read + AsRawFd>(
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if !send_msg(writer, wrap(BASE64_STANDARD.encode(&buf[..n]))) {
+                if !send_msg(writer, wrap(id, BASE64_STANDARD.encode(&buf[..n]))) {
                     break;
                 }
             }
@@ -70,11 +82,9 @@ fn stream_pipe<R: Read + AsRawFd>(
     }
 }
 
-fn kill_group(pgid: &Mutex<Option<i32>>, signal: i32) {
-    if let Some(pgid) = *pgid.lock().unwrap() {
-        unsafe {
-            libc::killpg(pgid, signal);
-        }
+fn kill_group(pgid: i32) {
+    unsafe {
+        libc::killpg(pgid, libc::SIGKILL);
     }
 }
 
@@ -98,60 +108,55 @@ fn spawn_command(command: &str) -> std::io::Result<Child> {
     cmd.spawn()
 }
 
-fn handle_connection(stream: UnixStream) {
-    let mut reader = BufReader::new(stream.try_clone().expect("Failed to clone connection"));
-    let writer = Arc::new(Mutex::new(stream));
-
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
-
-    let req: Request = match serde_json::from_str(&line) {
-        Ok(req) => req,
-        Err(e) => {
-            send_error(&writer, format!("invalid request: {e}"));
-            return;
+fn abort(jobs: &Jobs, id: u64) {
+    let mut jobs = jobs.lock().unwrap();
+    if let Some(job) = jobs.get_mut(&id) {
+        job.aborted = true;
+        if let Some(pgid) = job.pgid {
+            kill_group(pgid);
         }
-    };
+    }
+}
 
-    let timeout = match req.timeout.map(Duration::try_from_secs_f64).transpose() {
+fn run_job(id: u64, command: String, timeout: Option<f64>, writer: Writer, jobs: Jobs) {
+    let timeout = match timeout.map(Duration::try_from_secs_f64).transpose() {
         Ok(timeout) => timeout,
         Err(e) => {
-            send_error(&writer, format!("invalid timeout: {e}"));
+            send_error(&writer, id, format!("invalid timeout: {e}"));
             return;
         }
     };
 
-    let mut child = match spawn_command(&req.command) {
+    jobs.lock().unwrap().insert(
+        id,
+        Job {
+            pgid: None,
+            aborted: false,
+        },
+    );
+
+    let mut child = match spawn_command(&command) {
         Ok(c) => c,
         Err(e) => {
-            send_error(&writer, e.to_string());
+            jobs.lock().unwrap().remove(&id);
+            send_error(&writer, id, e.to_string());
             return;
         }
     };
+    let pgid = child.id() as i32;
+
+    {
+        let mut jobs = jobs.lock().unwrap();
+        if let Some(job) = jobs.get_mut(&id) {
+            job.pgid = Some(pgid);
+            if job.aborted {
+                kill_group(pgid);
+            }
+        }
+    }
 
     let stdout = child.stdout.take().expect("Failed to capture stdout");
     let stderr = child.stderr.take().expect("Failed to capture stderr");
-
-    let pgid = Arc::new(Mutex::new(Some(child.id() as i32)));
-    let aborted = Arc::new(AtomicBool::new(false));
-
-    {
-        let pgid = pgid.clone();
-        let aborted = aborted.clone();
-        thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-            aborted.store(true, Ordering::SeqCst);
-            kill_group(&pgid, libc::SIGKILL);
-        });
-    }
 
     let stop = Arc::new(AtomicBool::new(false));
 
@@ -160,10 +165,22 @@ fn handle_connection(stream: UnixStream) {
     let out_stop = stop.clone();
     let err_stop = stop.clone();
     let out_thread = thread::spawn(move || {
-        stream_pipe(stdout, |data| Message::Stdout { data }, &out_writer, &out_stop)
+        stream_pipe(
+            stdout,
+            id,
+            |id, data| Message::Stdout { id, data },
+            &out_writer,
+            &out_stop,
+        )
     });
     let err_thread = thread::spawn(move || {
-        stream_pipe(stderr, |data| Message::Stderr { data }, &err_writer, &err_stop)
+        stream_pipe(
+            stderr,
+            id,
+            |id, data| Message::Stderr { id, data },
+            &err_writer,
+            &err_stop,
+        )
     });
 
     let mut timed_out = false;
@@ -177,33 +194,70 @@ fn handle_connection(stream: UnixStream) {
         Some(status) => status.code().unwrap_or(-1),
         None => {
             timed_out = true;
-            kill_group(&pgid, libc::SIGKILL);
+            kill_group(pgid);
             let _ = child.wait();
             -1
         }
     };
 
-    *pgid.lock().unwrap() = None;
+    let aborted = jobs
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .is_some_and(|job| job.aborted);
 
     stop.store(true, Ordering::SeqCst);
     let _ = out_thread.join();
     let _ = err_thread.join();
 
-    if aborted.load(Ordering::SeqCst) {
-        send_error(&writer, ABORTED.to_string());
+    if aborted {
+        send_error(&writer, id, ABORTED.to_string());
     } else if timed_out {
         send_error(
             &writer,
+            id,
             format!(
                 "{TIMEOUT_PREFIX} after {}s",
                 timeout.unwrap().as_secs_f64()
             ),
         );
     } else {
-        send_msg(&writer, Message::Exit { code: exit_code });
+        send_msg(&writer, Message::Exit { id, code: exit_code });
+    }
+}
+
+fn handle_connection(stream: UnixStream) {
+    let writer: Writer = Arc::new(Mutex::new(
+        stream.try_clone().expect("Failed to clone connection"),
+    ));
+    let jobs: Jobs = Arc::new(Mutex::new(HashMap::new()));
+
+    for line in BufReader::new(stream).lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+
+        match serde_json::from_str::<Request>(&line) {
+            Ok(Request::Exec {
+                id,
+                command,
+                timeout,
+            }) => {
+                let writer = writer.clone();
+                let jobs = jobs.clone();
+                thread::spawn(move || run_job(id, command, timeout, writer, jobs));
+            }
+            Ok(Request::Abort { id }) => abort(&jobs, id),
+            Err(e) => eprintln!("invalid request: {e}"),
+        }
     }
 
-    let _ = writer.lock().unwrap().shutdown(Shutdown::Both);
+    for job in jobs.lock().unwrap().values() {
+        if let Some(pgid) = job.pgid {
+            kill_group(pgid);
+        }
+    }
 }
 
 fn serve(path: &Path) -> Result<(), String> {
@@ -213,10 +267,18 @@ fn serve(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to bind socket {}: {e}", path.display()))?;
     let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
 
-    for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
-        thread::spawn(move || handle_connection(stream));
+    if !readable(listener.as_raw_fd(), CONNECT_GRACE_MS) {
+        let _ = fs::remove_file(path);
+        return Err("No connection within the startup grace period".to_string());
     }
+
+    let (stream, _) = listener
+        .accept()
+        .map_err(|e| format!("Failed to accept connection: {e}"))?;
+    drop(listener);
+    let _ = fs::remove_file(path);
+
+    handle_connection(stream);
     Ok(())
 }
 

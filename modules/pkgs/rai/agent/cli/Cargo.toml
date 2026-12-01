@@ -9,10 +9,9 @@ path = "src/main.rs"
 
 [dependencies]
 rai-ai.workspace = true
-rai-agent.workspace = true
 rai-client.workspace = true
-rai-sandbox.workspace = true
 rai-runtime.workspace = true
+rai-tree.workspace = true
 rai-tui.workspace = true
 rustls.workspace = true
 serde.workspace = true

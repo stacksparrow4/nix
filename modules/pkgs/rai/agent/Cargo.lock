@@ -1606,11 +1606,10 @@ dependencies = [
 name = "rai-cli"
 version = "0.1.0"
 dependencies = [
- "rai-agent",
  "rai-ai",
  "rai-client",
  "rai-runtime",
- "rai-sandbox",
+ "rai-tree",
  "rai-tui",
  "rustls",
  "serde",
@@ -1622,13 +1621,8 @@ dependencies = [
 name = "rai-client"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "rai-agent",
- "rai-ai",
  "rai-protocol",
- "rai-tree",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -1646,10 +1640,16 @@ dependencies = [
 name = "rai-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "rai-agent",
  "rai-ai",
  "rai-protocol",
+ "rai-sandbox",
  "rai-tree",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

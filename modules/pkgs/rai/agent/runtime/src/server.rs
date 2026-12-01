@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -10,21 +10,17 @@ use std::{
 use rai_protocol::{
     ClientMsg, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg, write_msg,
 };
-use rai_tree::{ForkKind, Node, NodeSummary};
+use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode};
 use tokio::{
     io::BufReader,
     net::{UnixListener, UnixStream},
     signal::unix::{SignalKind, signal},
     sync::{Notify, broadcast::error::RecvError, mpsc},
-    task::AbortHandle,
 };
 
 use crate::{ConnId, Runtime};
 
 const SEARCH_LIMIT: usize = 500;
-
-type Out = mpsc::UnboundedSender<ServerMsg>;
-type Streams = Arc<Mutex<HashMap<u64, AbortHandle>>>;
 
 pub async fn serve(rt: Runtime, listener: UnixListener, idle_timeout: Duration) {
     let clients = Arc::new(AtomicUsize::new(0));
@@ -57,12 +53,8 @@ pub async fn serve(rt: Runtime, listener: UnixListener, idle_timeout: Duration) 
                 }
                 Err(e) => eprintln!("accept failed: {e}"),
             },
-            _ = disconnected.notified() => {
-                if clients.load(Ordering::SeqCst) == 0 {
-                    eprintln!("last client disconnected, shutting down");
-                    break;
-                }
-            }
+            _ = disconnected.notified() => {}
+            _ = rt.generation_finished() => {}
             _ = &mut idle, if !connected_once => {
                 eprintln!("no client connected, shutting down");
                 break;
@@ -71,6 +63,20 @@ pub async fn serve(rt: Runtime, listener: UnixListener, idle_timeout: Duration) 
             _ = int.recv() => break,
             _ = hup.recv() => break,
         }
+
+        if connected_once && clients.load(Ordering::SeqCst) == 0 && rt.running() == 0 {
+            eprintln!("no clients and no running generations, shutting down");
+            break;
+        }
+    }
+}
+
+fn visible(rt: &Runtime, conn: ConnId, event: &Event) -> bool {
+    match event {
+        Event::SandboxReady(info) | Event::SandboxGone(info) => {
+            info.mode != SandboxMode::Session || rt.session_of(conn).as_deref() == Some(&info.id)
+        }
+        _ => true,
     }
 }
 
@@ -95,6 +101,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
 
     let events_task = {
         let out = out.clone();
+        let rt = rt.clone();
         tokio::spawn(async move {
             loop {
                 let event = match events.recv().await {
@@ -102,6 +109,9 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
                     Err(RecvError::Lagged(_)) => Event::Resync,
                     Err(RecvError::Closed) => break,
                 };
+                if !visible(&rt, conn, &event) {
+                    continue;
+                }
                 if out.send(ServerMsg::Event { event }).is_err() {
                     break;
                 }
@@ -109,7 +119,6 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         })
     };
 
-    let streams: Streams = Arc::new(Mutex::new(HashMap::new()));
     let mut reader = BufReader::new(rd);
     let mut buf = String::new();
     loop {
@@ -122,66 +131,19 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
             }
         };
 
-        match msg.request {
-            Request::Stream { request } => {
-                let mut streams_guard = streams.lock().unwrap();
-                let task = tokio::spawn(proxy_stream(
-                    rt.clone(),
-                    msg.id,
-                    request,
-                    out.clone(),
-                    streams.clone(),
-                ));
-                streams_guard.insert(msg.id, task.abort_handle());
-            }
-            Request::Cancel { stream } => {
-                if let Some(task) = streams.lock().unwrap().remove(&stream) {
-                    task.abort();
-                }
-                let _ = out.send(ServerMsg::Response {
-                    id: msg.id,
-                    result: Ok(Response::Ok),
-                });
-            }
-            request => {
-                let rt = rt.clone();
-                let out = out.clone();
-                tokio::spawn(async move {
-                    let result = handle_request(&rt, conn, request).await;
-                    let _ = out.send(ServerMsg::Response { id: msg.id, result });
-                });
-            }
-        }
+        let rt = rt.clone();
+        let out = out.clone();
+        tokio::spawn(async move {
+            let result = handle_request(&rt, conn, msg.request).await;
+            let _ = out.send(ServerMsg::Response { id: msg.id, result });
+        });
     }
 
-    for (_, task) in streams.lock().unwrap().drain() {
-        task.abort();
-    }
     events_task.abort();
-    rt.disconnect(conn).await;
+    rt.disconnect(conn);
     drop(out);
     let _ = events_task.await;
     let _ = writer.await;
-}
-
-async fn proxy_stream(rt: Runtime, id: u64, request: rai_ai::Request, out: Out, streams: Streams) {
-    let mut rx = rt.stream(&request);
-    let mut result = Ok(Response::Ok);
-    while let Some(event) = rx.recv().await {
-        match event {
-            Ok(event) => {
-                if out.send(ServerMsg::Stream { id, event }).is_err() {
-                    break;
-                }
-            }
-            Err(e) => {
-                result = Err(e);
-                break;
-            }
-        }
-    }
-    streams.lock().unwrap().remove(&id);
-    let _ = out.send(ServerMsg::Response { id, result });
 }
 
 fn summaries(nodes: Vec<Node>) -> Vec<NodeSummary> {
@@ -211,23 +173,17 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             let nodes = rt.read(move |s| s.search(&query, SEARCH_LIMIT)).await?;
             Ok(Response::Summaries(summaries(nodes)))
         }
-        Request::InsertNode { node, generation } => {
-            Ok(Response::Node(Some(rt.insert_node(node, generation).await?)))
-        }
-        Request::UpdateNode { node } => {
-            rt.update_node(node).await?;
+        Request::Attach { session } => Ok(Response::Sandboxes(rt.attach(conn, session).await?)),
+        Request::Submit {
+            parent,
+            text,
+            sandbox,
+        } => Ok(Response::Submitted(
+            rt.submit(conn, parent, text, sandbox).await?,
+        )),
+        Request::Abort { generation } => {
+            rt.abort(&generation)?;
             Ok(Response::Ok)
-        }
-        Request::InsertGeneration { generation } => {
-            rt.insert_generation(conn, generation).await?;
-            Ok(Response::Ok)
-        }
-        Request::UpdateGeneration { generation } => {
-            rt.update_generation(generation).await?;
-            Ok(Response::Ok)
-        }
-        Request::Stream { .. } | Request::Cancel { .. } => {
-            Err("Stream requests are handled by the connection".to_string())
         }
     }
 }
