@@ -621,4 +621,23 @@ impl App {
             self.tree_sel = next;
         }
     }
+
+    pub fn graph_bottom(&mut self) {
+        if let Some(c) = self.cursor.clone()
+            && self.ancestors(&c).is_none()
+        {
+            return;
+        }
+        loop {
+            let sel = self.tree_sel.clone();
+            let Some(children) = self.tree_children(sel.as_ref()) else {
+                return;
+            };
+            self.graph_child();
+            if children.is_empty() || self.tree_sel == sel {
+                self.graph_descend = false;
+                return;
+            }
+        }
+    }
 }

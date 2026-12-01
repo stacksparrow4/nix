@@ -150,6 +150,7 @@ pub struct App {
     pub editor: Editor,
     command_sel: Option<(String, usize)>,
     pub tree_sel: Option<NodeId>,
+    pub graph_descend: bool,
     pub graph_off: (isize, isize),
     pub graph_msg: Option<(String, bool)>,
     pub tool_started: HashMap<String, Instant>,
@@ -207,6 +208,7 @@ impl App {
             editor: Editor::default(),
             command_sel: None,
             tree_sel: None,
+            graph_descend: false,
             graph_off: (0, 0),
             graph_msg: None,
             tool_started: HashMap::new(),
@@ -657,6 +659,9 @@ impl App {
                         }
                     }
                 }
+                if self.graph_descend && self.mode == Mode::Graph {
+                    self.graph_bottom();
+                }
             }
             (Pending::Path(id), Ok(Response::Path(nodes))) => {
                 for n in &nodes {
@@ -857,6 +862,7 @@ impl App {
 
     fn set_mode(&mut self, mode: Mode) {
         self.keymap.reset();
+        self.graph_descend = false;
         if mode == Mode::Graph && self.mode != Mode::Search {
             self.tree_sel = self.cursor_tree_item();
             self.graph_off = (0, 0);
@@ -1117,6 +1123,7 @@ impl App {
     }
 
     fn act(&mut self, action: Action, ev: KeyEvent) {
+        self.graph_descend = false;
         match action {
             Action::Abort => self.abort(),
             Action::Exit => {
@@ -1179,6 +1186,11 @@ impl App {
                 }
             }
             Action::GraphChild => self.graph_child(),
+            Action::GraphTop => self.tree_sel = None,
+            Action::GraphBottom => {
+                self.graph_descend = true;
+                self.graph_bottom();
+            }
             Action::GraphNext => self.move_sibling(1),
             Action::GraphPrev => self.move_sibling(-1),
             Action::GraphEnter => self.tree_enter(),
