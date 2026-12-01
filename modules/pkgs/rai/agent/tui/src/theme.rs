@@ -68,6 +68,7 @@ pub const SYNTAX_TYPE: Color = EMERALD;
 pub const SYNTAX_OPERATOR: Color = CRANBERRY;
 pub const SYNTAX_PUNCTUATION: Color = GREY70;
 pub const THINKING_OFF: Color = GREY58;
+pub const BASH_MODE: Color = ORANGE;
 
 pub fn fg(color: Color) -> Style {
     Style::default().fg(color)

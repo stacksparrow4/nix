@@ -1,4 +1,4 @@
-mod bash;
+pub mod bash;
 
 use std::{
     sync::Arc,
@@ -61,9 +61,15 @@ pub fn build_messages(path: &[Node]) -> Vec<Message> {
     let mut messages = vec![];
     for node in path {
         match &node.body {
-            Body::User(u) => messages.push(Message::User {
-                text: u.text.clone(),
-            }),
+            Body::User(u) => match &u.bash {
+                Some(bash) if bash.exclude => {}
+                Some(bash) => messages.push(Message::User {
+                    text: bash::context(bash),
+                }),
+                None => messages.push(Message::User {
+                    text: u.text.clone(),
+                }),
+            },
             Body::Turn(t) => {
                 messages.push(Message::Assistant {
                     content: t.content.clone(),

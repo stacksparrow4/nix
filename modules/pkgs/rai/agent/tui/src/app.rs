@@ -508,6 +508,12 @@ impl App {
         if let Some(notice) = notice {
             self.info(notice);
         }
+        let stale = self
+            .cache
+            .nodes
+            .get(&user.id)
+            .is_some_and(|s| s.status != user.status)
+            || self.finished_leaf.contains_key(&generation.id);
         self.tps_track = Some(TpsTrack {
             root: user.id.clone(),
             first: HashMap::new(),
@@ -523,7 +529,7 @@ impl App {
             .or_else(|| self.finished_leaf.get(&generation.id).cloned())
             .unwrap_or_else(|| user.id.clone());
         self.follow = true;
-        if leaf == user.id && self.conv.is_loaded_for(&user.parent_id) {
+        if leaf == user.id && !stale && self.conv.is_loaded_for(&user.parent_id) {
             let mut nodes = self.conv.nodes.clone();
             nodes.push(user.clone());
             self.cursor = Some(user.id.clone());

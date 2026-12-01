@@ -44,6 +44,7 @@ Pi-inspired Rust coding agent. Read before changing architecture.
 - Each generation records `sandbox_id` and `sandbox_mode`, fixed for its whole run. The TUI's mode is sticky and applies to the next submit.
 - A TUI can run several generations: submitting is blocked only on a branch whose generation is running. Ctrl-C/Esc abort the generation of the viewed branch.
 - Submitting under an exchange that ran in another session sandbox shows a notice.
+- `!cmd` / `!!cmd` (pi's user bash): `Submit` text starting with `!` is a user node with `UserPayload.bash` (`command`, `exclude`, `result`: raw tail output, exit code, cancelled, truncated, error). Its generation (`model` = `bash`) runs the command in the selected sandbox with no timeout instead of the agent loop, then stores the result on the user node (`running_tools` → `complete`/`aborted`/`error`). No LLM call. It is its own exchange and a clean end for `fork_kind`. `build_messages` sends it as a user message (`Ran \`cmd\`` + output); `!!` is never sent. Ctrl-C aborts it like any generation. The TUI renders it like pi's `BashExecutionComponent` (`bash_box`).
 - System prompt is one per workspace (cwd or general), the same in every mode, never mentions the mode, and is not stored in the tree.
 
 ## TUI

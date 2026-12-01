@@ -164,6 +164,14 @@ fn status_span(status: NodeStatus, stop: Option<StopReason>, kind: NodeKind) -> 
     }
 }
 
+fn tool_state_span(state: ToolState) -> Span<'static> {
+    match state {
+        ToolState::Ok => Span::styled("✓ ", fg(SUCCESS)),
+        ToolState::Error => Span::styled("✗ ", fg(ERROR)),
+        ToolState::Pending => Span::styled("● ", fg(WARNING)),
+    }
+}
+
 fn tool_mark(state: ToolState) -> Span<'static> {
     match state {
         ToolState::Ok => Span::styled(" ✓", fg(SUCCESS)),
@@ -204,6 +212,10 @@ impl App {
         let mark = match &last {
             _ if running => status_span(NodeStatus::Streaming, None, NodeKind::Turn),
             Some(l) if l.kind == NodeKind::Turn => status_span(l.status, l.stop_reason, l.kind),
+            Some(l) if l.status != NodeStatus::Complete => {
+                status_span(l.status, l.stop_reason, l.kind)
+            }
+            Some(l) if !l.tools.is_empty() => tool_state_span(l.tools[0].state),
             _ => Span::styled("· ", fg(DIM)),
         };
         let mut body = label_rows(mark, &s.label, fg(TEXT), 2);

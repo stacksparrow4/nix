@@ -1,6 +1,8 @@
+use std::time::Instant;
+
 use rai_ai::Tool;
 use rai_sandbox::{ExecRequest, ExecStatus, Sandbox};
-use rai_tree::ToolResult;
+use rai_tree::{BashResult, ToolResult, UserBash};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -70,11 +72,20 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
         _ => DEFAULT_TIMEOUT,
     };
 
+    exec(sandbox, command, Some(timeout), cancel).await
+}
+
+async fn exec(
+    sandbox: &dyn Sandbox,
+    command: &str,
+    timeout: Option<f64>,
+    cancel: &CancellationToken,
+) -> BashOutcome {
     let out = sandbox
         .exec(
             ExecRequest {
                 command: command.to_string(),
-                timeout: Some(timeout),
+                timeout,
             },
             cancel.clone(),
         )
@@ -91,7 +102,10 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
             ToolEnd::Done,
         ),
         ExecStatus::TimedOut(_) => (
-            Some(format!("Command timed out after {timeout} seconds")),
+            Some(format!(
+                "Command timed out after {} seconds",
+                timeout.unwrap_or_default()
+            )),
             true,
             ToolEnd::Done,
         ),
@@ -124,9 +138,23 @@ pub async fn run(sandbox: &dyn Sandbox, args: &Value, cancel: &CancellationToken
 }
 
 fn truncate_tail(text: &str, already_truncated: bool) -> String {
+    let (output, shown, total) = tail(text);
+    if shown < total || already_truncated {
+        let note = if already_truncated {
+            format!("[Output truncated: showing the last {shown} lines]")
+        } else {
+            format!("[Output truncated: showing the last {shown} of {total} lines]")
+        };
+        format!("{note}\n{output}")
+    } else {
+        output
+    }
+}
+
+fn tail(text: &str) -> (String, usize, usize) {
     let text = text.strip_suffix('\n').unwrap_or(text);
     if text.is_empty() {
-        return String::new();
+        return (String::new(), 0, 0);
     }
 
     let lines: Vec<&str> = text.split('\n').collect();
@@ -164,14 +192,76 @@ fn truncate_tail(text: &str, already_truncated: bool) -> String {
     };
 
     let shown = if output.is_empty() { 0 } else { output.split('\n').count() };
-    if shown < total || already_truncated {
-        let note = if already_truncated {
-            format!("[Output truncated: showing the last {shown} lines]")
-        } else {
-            format!("[Output truncated: showing the last {shown} of {total} lines]")
-        };
-        format!("{note}\n{output}")
+    (output, shown, total)
+}
+
+pub async fn run_user(
+    sandbox: &dyn Sandbox,
+    command: &str,
+    cancel: &CancellationToken,
+) -> (BashResult, ToolEnd) {
+    let started = Instant::now();
+    let out = sandbox
+        .exec(
+            ExecRequest {
+                command: command.to_string(),
+                timeout: None,
+            },
+            cancel.clone(),
+        )
+        .await;
+
+    let text = String::from_utf8_lossy(&out.output);
+    let (output, shown, total) = tail(&text);
+    let mut result = BashResult {
+        output,
+        exit_code: None,
+        cancelled: false,
+        truncated: shown < total || out.dropped_bytes > 0,
+        error: None,
+        duration_ms: Some(started.elapsed().as_millis() as u64),
+    };
+    let end = match out.status {
+        ExecStatus::Exited(code) => {
+            result.exit_code = Some(code);
+            ToolEnd::Done
+        }
+        ExecStatus::Aborted => {
+            result.cancelled = true;
+            ToolEnd::Aborted
+        }
+        ExecStatus::TimedOut(message) | ExecStatus::Error(message) => {
+            result.error = Some(message);
+            ToolEnd::Done
+        }
+        ExecStatus::Gone => {
+            result.error = Some(SANDBOX_GONE.to_string());
+            ToolEnd::SandboxGone
+        }
+    };
+    (result, end)
+}
+
+pub fn context(bash: &UserBash) -> String {
+    let mut text = format!("Ran `{}`\n", bash.command);
+    let Some(result) = &bash.result else {
+        text.push_str("(no output)\n\n(command cancelled)");
+        return text;
+    };
+    if result.output.is_empty() {
+        text.push_str("(no output)");
     } else {
-        output
+        text.push_str(&format!("```\n{}\n```", result.output));
     }
+    if result.cancelled {
+        text.push_str("\n\n(command cancelled)");
+    } else if let Some(error) = &result.error {
+        text.push_str(&format!("\n\nError: {error}"));
+    } else if let Some(code) = result.exit_code.filter(|c| *c != 0) {
+        text.push_str(&format!("\n\nCommand exited with code {code}"));
+    }
+    if result.truncated {
+        text.push_str("\n\n[Output truncated]");
+    }
+    text
 }

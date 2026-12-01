@@ -3,7 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rai_tree::{AssistantBlock, Body, Node, NodeId, NodeStatus, StopReason, TurnPayload};
+use rai_tree::{
+    AssistantBlock, Body, Node, NodeId, NodeStatus, StopReason, TurnPayload, UserBash,
+};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -16,6 +18,8 @@ use crate::{
     text::{sanitize, wrap_styled},
     theme::*,
 };
+
+const BASH_PREVIEW_LINES: usize = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct View {
@@ -107,7 +111,7 @@ impl Conversation {
         push_notices(&mut out, 0, &mut notices);
         for (i, node) in self.nodes.iter().enumerate() {
             let lead = !out.is_empty();
-            let live = has_running_tool(node) && view.expanded;
+            let live = has_running_tool(node) && (view.expanded || node.user_bash().is_some());
             let hit = self
                 .cache
                 .get(&node.id)
@@ -178,6 +182,14 @@ fn blank_bg(width: usize, bg: Color) -> Line<'static> {
 fn render_node(node: &Node, lead: bool, view: View, started: &HashMap<String, Instant>) -> Vec<Line<'static>> {
     let inner = view.width.saturating_sub(2).max(1);
     match &node.body {
+        Body::User(u) if u.bash.is_some() => {
+            let mut out = vec![];
+            if lead {
+                out.push(Line::default());
+            }
+            out.extend(bash_box(node, u.bash.as_ref().unwrap(), view));
+            out
+        }
         Body::User(u) => {
             let mut out = vec![];
             if lead {
@@ -335,6 +347,96 @@ fn tool_box(
     let mut out = vec![blank_bg(view.width, bg)];
     out.extend(block(rows, view.width, Some(bg)));
     out.push(blank_bg(view.width, bg));
+    out
+}
+
+fn key_hint(key: &str, description: &str) -> Vec<Span<'static>> {
+    vec![
+        Span::styled(key.to_string(), fg(DIM)),
+        Span::styled(format!(" {description}"), fg(MUTED)),
+    ]
+}
+
+fn bash_box(node: &Node, bash: &UserBash, view: View) -> Vec<Line<'static>> {
+    let color = if bash.exclude { DIM } else { BASH_MODE };
+    let inner = view.width.saturating_sub(2).max(1);
+    let border = || Line::from(Span::styled("─".repeat(view.width.max(1)), fg(color)));
+
+    let mut rows: Vec<Line<'static>> = wrap_styled(
+        &[Span::styled(format!("$ {}", sanitize(&bash.command)), bold(color))],
+        inner,
+    );
+
+    let output = bash
+        .result
+        .as_ref()
+        .map(|r| sanitize(&r.output.replace("\r\n", "\n").replace('\r', "\n")))
+        .unwrap_or_default();
+    let lines: Vec<&str> = if output.is_empty() {
+        vec![]
+    } else {
+        output.split('\n').collect()
+    };
+    let hidden = lines.len().saturating_sub(BASH_PREVIEW_LINES);
+    if !lines.is_empty() {
+        let shown = if view.expanded { &lines[..] } else { &lines[hidden..] };
+        let mut visual = vec![Line::default()];
+        for line in shown {
+            visual.extend(wrap_styled(&[Span::styled(line.to_string(), fg(MUTED))], inner));
+        }
+        if !view.expanded && visual.len() > BASH_PREVIEW_LINES {
+            visual.drain(..visual.len() - BASH_PREVIEW_LINES);
+        }
+        rows.extend(visual);
+    }
+
+    if bash.result.is_none() && node.status.is_running() {
+        rows.push(Line::default());
+        rows.push(Line::from(vec![
+            Span::styled(crate::ui::spinner(), fg(color)),
+            Span::styled(" Running... (ctrl+c to cancel)", fg(MUTED)),
+        ]));
+    } else {
+        let mut status: Vec<Line<'static>> = vec![];
+        if hidden > 0 {
+            let mut spans = vec![];
+            if view.expanded {
+                spans.push(Span::styled("(", fg(MUTED)));
+                spans.extend(key_hint("ctrl+o", "to collapse"));
+            } else {
+                spans.push(Span::styled(format!("... {hidden} more lines ("), fg(MUTED)));
+                spans.extend(key_hint("ctrl+o", "to expand"));
+            }
+            spans.push(Span::styled(")", fg(MUTED)));
+            status.push(Line::from(spans));
+        }
+        match &bash.result {
+            Some(r) if !r.cancelled => {
+                if let Some(error) = &r.error {
+                    status.push(Line::from(Span::styled(
+                        format!("({})", sanitize(error)),
+                        fg(ERROR),
+                    )));
+                } else if let Some(code) = r.exit_code.filter(|c| *c != 0) {
+                    status.push(Line::from(Span::styled(format!("(exit {code})"), fg(ERROR))));
+                }
+                if r.truncated {
+                    status.push(Line::from(Span::styled("Output truncated", fg(WARNING))));
+                }
+            }
+            _ => status.push(Line::from(Span::styled("(cancelled)", fg(WARNING)))),
+        }
+        if !status.is_empty() {
+            rows.push(Line::default());
+            for line in status {
+                rows.extend(wrap_styled(&line.spans, inner));
+            }
+        }
+    }
+
+    let mut out = vec![border()];
+    out.extend(block(rows, view.width, None));
+    out.push(border());
     out
 }
 

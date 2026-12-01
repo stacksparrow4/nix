@@ -20,7 +20,7 @@ const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const FRAME_MS: u128 = 80;
 const TOP_PADDING: usize = 2;
 
-fn spinner() -> &'static str {
+pub fn spinner() -> &'static str {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     let ms = ORIGIN.get_or_init(Instant::now).elapsed().as_millis();
     FRAMES[(ms / FRAME_MS) as usize % FRAMES.len()]
@@ -55,7 +55,12 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
     let mut lines = vec![String::new(); TOP_PADDING];
     lines.extend(app.conv.lines(view, &app.tool_started));
 
-    if app.busy() {
+    let bash_running = app
+        .conv
+        .nodes
+        .last()
+        .is_some_and(|n| n.user_bash().is_some() && n.status.is_running());
+    if app.busy() && !bash_running {
         lines.push(String::new());
         let line = Line::from(vec![
             Span::raw(" "),
@@ -66,7 +71,11 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         lines.push(ansi(&line, width));
     }
 
-    let border = fg(THINKING_OFF);
+    let border = if app.editor.text().trim_start().starts_with('!') {
+        fg(BASH_MODE)
+    } else {
+        fg(THINKING_OFF)
+    };
     let (rows, cursor) = app
         .editor
         .layout(width.saturating_sub(1), Style::default().bg(SELECTED_BG));

@@ -88,6 +88,50 @@ impl ForkKind {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UserPayload {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bash: Option<UserBash>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UserBash {
+    pub command: String,
+    pub exclude: bool,
+    #[serde(default)]
+    pub result: Option<BashResult>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BashResult {
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    pub truncated: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+impl BashResult {
+    pub fn failed(&self) -> bool {
+        self.cancelled || self.error.is_some() || self.exit_code.is_some_and(|c| c != 0)
+    }
+}
+
+impl UserBash {
+    pub fn parse(text: &str) -> Option<UserBash> {
+        let text = text.trim();
+        let (rest, exclude) = match text.strip_prefix("!!") {
+            Some(rest) => (rest, true),
+            None => (text.strip_prefix('!')?, false),
+        };
+        let command = rest.trim();
+        (!command.is_empty()).then(|| UserBash {
+            command: command.to_string(),
+            exclude,
+            result: None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -219,6 +263,20 @@ impl Node {
         }
     }
 
+    pub fn user_bash(&self) -> Option<&UserBash> {
+        match &self.body {
+            Body::User(u) => u.bash.as_ref(),
+            Body::Turn(_) => None,
+        }
+    }
+
+    pub fn user_bash_mut(&mut self) -> Option<&mut UserBash> {
+        match &mut self.body {
+            Body::User(u) => u.bash.as_mut(),
+            Body::Turn(_) => None,
+        }
+    }
+
     pub fn search_text(&self) -> String {
         match &self.body {
             Body::User(u) => u.text.clone(),
@@ -234,7 +292,21 @@ impl Node {
 
     pub fn summary(&self) -> NodeSummary {
         let (label, error, tools) = match &self.body {
-            Body::User(u) => (one_line(&u.text, 200), None, vec![]),
+            Body::User(u) => {
+                let tools = u
+                    .bash
+                    .iter()
+                    .map(|b| ToolSummary {
+                        label: format!("bash {}", one_line(&b.command, 60)),
+                        state: match &b.result {
+                            Some(r) if r.failed() => ToolState::Error,
+                            Some(_) => ToolState::Ok,
+                            None => ToolState::Pending,
+                        },
+                    })
+                    .collect();
+                (one_line(&u.text, 200), None, tools)
+            }
             Body::Turn(t) => {
                 let text = t.text();
                 let label = if !text.trim().is_empty() {
@@ -289,9 +361,12 @@ impl Node {
     }
 
     pub fn is_clean_end(&self) -> bool {
-        self.kind() == NodeKind::Turn
-            && self.status == NodeStatus::Complete
-            && self.stop_reason == Some(StopReason::Stop)
+        match &self.body {
+            Body::User(u) => u.bash.as_ref().is_some_and(|b| b.result.is_some()),
+            Body::Turn(_) => {
+                self.status == NodeStatus::Complete && self.stop_reason == Some(StopReason::Stop)
+            }
+        }
     }
 }
 

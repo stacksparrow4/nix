@@ -9,13 +9,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use rai_agent::{Agent, Outcome, RunContext, TurnStore};
+use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, TurnStore, bash};
 use rai_ai::{ModelInfo, Provider};
 use rai_protocol::{Event, SandboxInfo, Submitted};
 use rai_sandbox::UnixSocketSandbox;
 use rai_tree::{
-    Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserPayload,
-    new_id, now_ms,
+    Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserBash,
+    UserPayload, new_id, now_ms,
 };
 use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
@@ -207,14 +207,26 @@ impl Runtime {
             None
         };
 
+        let bash = UserBash::parse(&text);
+        let status = if bash.is_some() {
+            NodeStatus::RunningTools
+        } else {
+            NodeStatus::Complete
+        };
+        let model = if bash.is_some() {
+            bash::NAME.to_string()
+        } else {
+            self.model().model
+        };
+
         let id = new_id();
         let user = self
             .insert_node(
                 Node {
                     id: id.clone(),
                     parent_id: parent,
-                    body: Body::User(UserPayload { text }),
-                    status: NodeStatus::Complete,
+                    body: Body::User(UserPayload { text, bash }),
+                    status,
                     stop_reason: None,
                     exchange_root_id: id.clone(),
                     fork_kind: None,
@@ -229,7 +241,7 @@ impl Runtime {
             root_user_id: id.clone(),
             leaf_node_id: id,
             state: GenerationState::Running,
-            model: self.model().model,
+            model,
             sandbox_id,
             sandbox_mode: mode,
             started_at: now_ms(),
@@ -260,7 +272,10 @@ impl Runtime {
             return Err(e);
         }
 
-        tokio::spawn(self.clone().run_generation(generation.clone(), sandbox, cancel));
+        tokio::spawn(
+            self.clone()
+                .run_generation(generation.clone(), user.clone(), sandbox, cancel),
+        );
 
         Ok(Submitted {
             user,
@@ -279,33 +294,67 @@ impl Runtime {
         }
     }
 
+    async fn run_bash(
+        &self,
+        mut user: Node,
+        sandbox: &UnixSocketSandbox,
+        cancel: &CancellationToken,
+    ) -> Outcome {
+        let Some(command) = user.user_bash().map(|b| b.command.clone()) else {
+            return Outcome::Error("Not a bash command".to_string());
+        };
+        let (result, end) = bash::run_user(sandbox, &command, cancel).await;
+        let (status, outcome) = match end {
+            ToolEnd::Done => (NodeStatus::Complete, Outcome::Done),
+            ToolEnd::Aborted => (NodeStatus::Aborted, Outcome::Aborted),
+            ToolEnd::SandboxGone => (
+                NodeStatus::Error,
+                Outcome::Error(SANDBOX_GONE.to_string()),
+            ),
+        };
+        user.status = status;
+        if let Some(bash) = user.user_bash_mut() {
+            bash.result = Some(result);
+        }
+        match self.update_node(user).await {
+            Ok(()) => outcome,
+            Err(e) => Outcome::Error(e),
+        }
+    }
+
     async fn run_generation(
         self,
         mut generation: Generation,
+        user: Node,
         sandbox: Arc<UnixSocketSandbox>,
         cancel: CancellationToken,
     ) {
-        let store = LocalStore {
-            rt: self.clone(),
-            generation: generation.id.clone(),
-            leaf: Mutex::new(generation.leaf_node_id.clone()),
+        let outcome = if user.user_bash().is_some() {
+            self.run_bash(user, &sandbox, &cancel).await
+        } else {
+            let store = LocalStore {
+                rt: self.clone(),
+                generation: generation.id.clone(),
+                leaf: Mutex::new(generation.leaf_node_id.clone()),
+            };
+            let outcome = self
+                .inner
+                .agent
+                .run(
+                    RunContext {
+                        store: &store,
+                        sandbox: &*sandbox,
+                        system_prompt: &self.inner.system_prompt,
+                        cancel: &cancel,
+                    },
+                    &generation.root_user_id,
+                )
+                .await;
+            generation.leaf_node_id = store.leaf.into_inner().unwrap();
+            outcome
         };
-        let outcome = self
-            .inner
-            .agent
-            .run(
-                RunContext {
-                    store: &store,
-                    sandbox: &*sandbox,
-                    system_prompt: &self.inner.system_prompt,
-                    cancel: &cancel,
-                },
-                &generation.root_user_id,
-            )
-            .await;
         drop(sandbox);
 
-        generation.leaf_node_id = store.leaf.into_inner().unwrap();
         generation.finished_at = Some(now_ms());
         match outcome {
             Outcome::Done => generation.state = GenerationState::Done,
