@@ -1018,9 +1018,7 @@ impl App {
 
     fn tree_enter(&mut self) {
         let Some(sel) = self.tree_sel.clone() else {
-            self.set_cursor(None, false);
-            self.set_mode(Mode::Insert);
-            self.info("New conversation");
+            self.new_conversation();
             return;
         };
 
@@ -1060,8 +1058,33 @@ impl App {
         }
     }
 
+    fn new_conversation(&mut self) {
+        self.set_cursor(None, false);
+        self.set_mode(Mode::Insert);
+        self.info("New conversation");
+    }
+
+    fn command(&mut self, input: &str) {
+        let mut parts = input.split_whitespace();
+        let name = parts.next().unwrap_or("");
+        let args: Vec<&str> = parts.collect();
+        match name {
+            "new" if args.is_empty() => {
+                self.editor.take();
+                self.new_conversation();
+            }
+            "new" => self.error("/new takes no arguments"),
+            _ => self.error(format!("Unknown command: /{name}")),
+        }
+    }
+
     fn submit(&mut self) {
-        if self.editor.text().trim().is_empty() {
+        let input = self.editor.text();
+        if input.trim().is_empty() {
+            return;
+        }
+        if let Some(rest) = input.strip_prefix('/') {
+            self.command(rest);
             return;
         }
         if self.viewed_generation().is_some() {
@@ -1102,7 +1125,7 @@ impl App {
         tokio::spawn(async move {
             let request = Request::Submit {
                 parent,
-                text: text.clone(),
+                text: unescape_command(&text).to_string(),
                 sandbox: sandbox.id,
                 model,
             };
@@ -1114,4 +1137,10 @@ impl App {
             let _ = local.send(Local::Submitted { text, result });
         });
     }
+}
+
+fn unescape_command(text: &str) -> &str {
+    text.strip_prefix(' ')
+        .filter(|t| t.starts_with('/'))
+        .unwrap_or(text)
 }
