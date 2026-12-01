@@ -8,6 +8,7 @@ pub enum Mode {
     Graph,
     Search,
     Models,
+    Endpoints,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +42,16 @@ pub enum Action {
     CancelModels,
     ModelNext,
     ModelPrev,
+    EndpointNext,
+    EndpointPrev,
+    PickEndpoint,
+    CancelEndpoints,
 }
 
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search, Models];
+const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search, Models, Endpoints];
 const PROMPT: &[Mode] = &[Insert, Normal, Visual];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
@@ -85,6 +90,12 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (&[Models], "<C-n>", ModelNext),
     (&[Models], "<Up>", ModelPrev),
     (&[Models], "<C-p>", ModelPrev),
+    (&[Endpoints], "<Esc>", CancelEndpoints),
+    (&[Endpoints], "<CR>", PickEndpoint),
+    (&[Endpoints], "<Down>", EndpointNext),
+    (&[Endpoints], "<C-n>", EndpointNext),
+    (&[Endpoints], "<Up>", EndpointPrev),
+    (&[Endpoints], "<C-p>", EndpointPrev),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

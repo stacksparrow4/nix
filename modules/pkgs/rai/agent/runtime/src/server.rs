@@ -8,7 +8,8 @@ use std::{
 };
 
 use rai_protocol::{
-    ClientMsg, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg, write_msg,
+    ClientMsg, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg,
+    write_msg,
 };
 use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode};
 use tokio::{
@@ -98,6 +99,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         models: rt.models(),
         default_model: rt.default_model().to_string(),
         generations: rt.active_generations(),
+        pins: rt.pins(),
     }));
 
     let events_task = {
@@ -188,6 +190,15 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             rt.abort(&generation)?;
             Ok(Response::Ok)
         }
+        Request::Endpoints { model } => Ok(Response::Endpoints(EndpointList {
+            rows: rt.endpoints(&model).await?,
+            model,
+        })),
+        Request::Pin { model, pin } => {
+            rt.pin(model, pin)?;
+            Ok(Response::Ok)
+        }
+        Request::RefreshPin { model } => Ok(Response::PinCost(rt.refresh_pin(&model).await)),
     }
 }
 

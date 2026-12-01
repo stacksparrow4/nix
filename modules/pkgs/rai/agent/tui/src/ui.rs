@@ -1,6 +1,6 @@
 use std::{sync::OnceLock, time::Instant};
 
-use rai_protocol::SandboxState;
+use rai_protocol::{EndpointRow, SandboxState};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -20,6 +20,37 @@ const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const FRAME_MS: u128 = 80;
 const TOP_PADDING: usize = 2;
 const PICKER_ROWS: usize = 10;
+
+const USD_TO_AUD: f64 = 1.44;
+
+pub fn cost(usd: f64) -> String {
+    let cost = usd * USD_TO_AUD;
+    if cost == 0.0 {
+        return "A$0".to_string();
+    }
+    if cost < 0.01 {
+        format!("A${cost:.4}")
+    } else if cost < 1.0 {
+        format!("A${cost:.3}")
+    } else {
+        format!("A${cost:.2}")
+    }
+}
+
+fn tps(tps: Option<f64>) -> String {
+    match tps {
+        Some(tps) => format!("{tps:.0}"),
+        None => "?".to_string(),
+    }
+}
+
+fn zdr(zdr: Option<bool>) -> String {
+    match zdr {
+        Some(true) => "yes".to_string(),
+        Some(false) => "no".to_string(),
+        None => "?".to_string(),
+    }
+}
 
 pub fn spinner() -> &'static str {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -74,6 +105,12 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
 
     if app.mode == Mode::Models {
         let cursor = model_picker(app, width, &mut lines);
+        lines.push(ansi(&footer(app, width), width));
+        return (lines, cursor);
+    }
+
+    if app.mode == Mode::Endpoints {
+        let cursor = endpoint_picker(app, width, &mut lines);
         lines.push(ansi(&footer(app, width), width));
         return (lines, cursor);
     }
@@ -178,6 +215,146 @@ fn model_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) 
     cursor
 }
 
+
+fn endpoint_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) {
+    let border = fg(BORDER_ACCENT);
+    lines.push(String::new());
+    lines.push(ansi(&Line::from(Span::styled("─".repeat(w), border)), w));
+
+    let view_only = if app.endpoint_view_only {
+        " (view only)"
+    } else {
+        ""
+    };
+    lines.push(ansi(
+        &Line::from(Span::styled(
+            format!(" openrouter endpoints — {}{view_only}", app.endpoint_model),
+            bold(ACCENT),
+        )),
+        w,
+    ));
+    let note = if app.endpoint_view_only {
+        "all quants · tool-capable · cheapest first · routing ignored by this transport"
+    } else {
+        "all quants · tool-capable · cheapest first"
+    };
+    lines.push(ansi(&Line::from(Span::styled(note, fg(MUTED))), w));
+
+    let prompt = " filter: ";
+    let cursor = (
+        lines.len(),
+        (width(prompt) + width(&app.endpoint_filter)).min(w.saturating_sub(1)),
+    );
+    lines.push(ansi(
+        &Line::from(vec![
+            Span::styled(prompt, fg(MUTED)),
+            Span::styled(app.endpoint_filter.clone(), fg(TEXT)),
+        ]),
+        w,
+    ));
+    lines.push(String::new());
+
+    let matches = app.endpoint_matches();
+    if matches.is_empty() {
+        lines.push(ansi(
+            &Line::from(Span::styled("   no matching endpoints", fg(MUTED))),
+            w,
+        ));
+    } else {
+        let levels = EndpointRow::levels(&app.endpoints);
+        let mut header = vec![
+            "provider".to_string(),
+            "quant".to_string(),
+            "zdr".to_string(),
+            "ctx".to_string(),
+            "cost".to_string(),
+        ];
+        header.extend(levels.iter().map(|level| format!("{level} tok/s")));
+        let cells: Vec<Vec<String>> = matches
+            .iter()
+            .map(|row| {
+                let mut cells = vec![
+                    row.provider.clone(),
+                    row.quant.clone(),
+                    zdr(row.zdr),
+                    row.context.map(tokens).unwrap_or_else(|| "?".to_string()),
+                    cost(row.cost()),
+                ];
+                cells.extend(levels.iter().map(|level| tps(row.tps(level))));
+                cells
+            })
+            .collect();
+        let widths: Vec<usize> = header
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                cells
+                    .iter()
+                    .map(|row| width(&row[index]))
+                    .chain([width(title)])
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let line = |row: &[String]| -> String {
+            row.iter()
+                .enumerate()
+                .map(|(index, cell)| match row.len() - index {
+                    1 => cell.clone(),
+                    _ => format!("{cell}{}", " ".repeat(widths[index].saturating_sub(width(cell)))),
+                })
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+
+        lines.push(ansi(
+            &Line::from(Span::styled(format!("  {}", line(&header)), fg(MUTED))),
+            w,
+        ));
+        let total = matches.len();
+        let start = (app.endpoint_sel + 1).saturating_sub(PICKER_ROWS);
+        for index in start..(start + PICKER_ROWS).min(total) {
+            let row = matches[index];
+            let selected = index == app.endpoint_sel;
+            let pinned = app
+                .pins
+                .get(&app.endpoint_model)
+                .is_some_and(|pin| pin.tag == row.tag);
+            let cursor = if selected { " → " } else { "   " };
+            let marker = if pinned { "✓ " } else { "  " };
+            let text = line(&cells[index]);
+            let spans = vec![
+                Span::styled(cursor, fg(ACCENT)),
+                Span::styled(marker, fg(SUCCESS)),
+                Span::styled(
+                    text,
+                    if selected { bold(ACCENT) } else { fg(TEXT) },
+                ),
+            ];
+            lines.push(ansi(&Line::from(spans), w));
+        }
+        if total > PICKER_ROWS {
+            lines.push(ansi(
+                &Line::from(Span::styled(
+                    format!("   ({}/{total})", app.endpoint_sel + 1),
+                    fg(DIM),
+                )),
+                w,
+            ));
+        }
+    }
+
+    lines.push(String::new());
+    let help = if app.endpoint_view_only {
+        "type to filter · ↑↓ move · enter/esc close"
+    } else {
+        "type to filter · ↑↓ move · enter pin · esc cancel"
+    };
+    lines.push(ansi(&Line::from(Span::styled(help, fg(DIM))), w));
+    lines.push(ansi(&Line::from(Span::styled("─".repeat(w), border)), w));
+    cursor
+}
+
 fn footer(app: &App, w: usize) -> Line<'static> {
     let mut parts = vec![];
     let usage = app
@@ -212,9 +389,13 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         },
         None => "no sandbox".to_string(),
     };
+    let model = match app.pin_label() {
+        Some(pin) => format!("({pin}) {}", app.model),
+        None => app.model.clone(),
+    };
     let right = match app.current_model() {
-        Some(m) if m.reasoning() => format!("{sandbox} · {} · {}", app.model, app.effective_thinking()),
-        _ => format!("{sandbox} · {}", app.model),
+        Some(m) if m.reasoning() => format!("{sandbox} · {model} · {}", app.effective_thinking()),
+        _ => format!("{sandbox} · {model}"),
     };
 
     let lw = width(&left);

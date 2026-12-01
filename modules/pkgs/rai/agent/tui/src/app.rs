@@ -6,11 +6,12 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    DEFAULT_THINKING, Event, Hello, ModelInfo, Request, Response, SandboxInfo, SandboxState,
-    Submitted,
+    CostChange, DEFAULT_THINKING, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
+    Pin, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
 };
 use rai_tree::{
     Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode,
+    now_ms,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
@@ -23,6 +24,7 @@ use crate::{
 };
 
 const DOUBLE_PRESS: Duration = Duration::from_millis(500);
+const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
 
 struct TpsTrack {
     root: NodeId,
@@ -46,6 +48,9 @@ enum Pending {
     EditResend,
     Attach,
     Abort,
+    Endpoints,
+    Pin,
+    RefreshPin,
 }
 
 pub enum Local {
@@ -157,6 +162,13 @@ pub struct App {
     pub model_filter: String,
     pub model_sel: usize,
     model_return: Mode,
+    pub pins: HashMap<String, Pin>,
+    pub endpoints: Vec<EndpointRow>,
+    pub endpoint_model: String,
+    pub endpoint_filter: String,
+    pub endpoint_sel: usize,
+    pub endpoint_view_only: bool,
+    endpoint_return: Mode,
     pub quit: bool,
     pub yank: Option<String>,
 }
@@ -206,6 +218,13 @@ impl App {
             model_filter: String::new(),
             model_sel: 0,
             model_return: Mode::Insert,
+            pins: HashMap::new(),
+            endpoints: vec![],
+            endpoint_model: String::new(),
+            endpoint_filter: String::new(),
+            endpoint_sel: 0,
+            endpoint_view_only: false,
+            endpoint_return: Mode::Insert,
             quit: false,
             yank: None,
         }
@@ -482,6 +501,7 @@ impl App {
     pub fn on_hello(&mut self, hello: Hello) {
         self.workspace = hello.workspace;
         self.models = hello.models;
+        self.pins = hello.pins;
         self.gens = hello
             .generations
             .into_iter()
@@ -495,6 +515,13 @@ impl App {
             },
             Pending::Attach,
         );
+        self.refresh_pin();
+        if self.current_model().is_some_and(routable) && !self.pins.contains_key(&self.model) {
+            self.error(format!(
+                "No OpenRouter provider pinned for {}. Run /or-model to pin one.",
+                self.model
+            ));
+        }
     }
 
     pub fn on_incoming(&mut self, msg: Incoming) -> Option<String> {
@@ -649,6 +676,12 @@ impl App {
                 self.sandboxes = list;
                 self.pick_default_sandbox();
             }
+            (Pending::Endpoints, Ok(Response::Endpoints(list))) => self.on_endpoints(list),
+            (Pending::RefreshPin, Ok(Response::PinCost(change))) => {
+                if let Some(change) = change {
+                    self.on_pin_cost(change);
+                }
+            }
             (_, Err(e)) => self.error(e),
             _ => {}
         }
@@ -780,6 +813,17 @@ impl App {
                 }
                 _ => {}
             },
+            Mode::Endpoints => match ev.code {
+                KeyCode::Char(c) => {
+                    self.endpoint_filter.push(c);
+                    self.endpoint_sel = 0;
+                }
+                KeyCode::Backspace => {
+                    self.endpoint_filter.pop();
+                    self.endpoint_sel = 0;
+                }
+                _ => {}
+            },
             Mode::Graph => {}
         }
     }
@@ -829,6 +873,10 @@ impl App {
             self.close_models();
             return;
         }
+        if self.mode == Mode::Endpoints {
+            self.close_endpoints();
+            return;
+        }
         if self.abort_viewed() {
             self.last_ctrl_c = None;
             return;
@@ -845,7 +893,7 @@ impl App {
                 self.set_mode(Mode::Insert);
             }
             Mode::Search => self.set_mode(Mode::Graph),
-            Mode::Graph | Mode::Models => {}
+            Mode::Graph | Mode::Models | Mode::Endpoints => {}
         }
     }
 
@@ -899,6 +947,152 @@ impl App {
         self.close_models();
         self.model = key.clone();
         self.info(format!("Model: {key}"));
+        let pinned_model = self.current_model().is_some_and(routable);
+        if pinned_model && !self.pins.contains_key(&key) {
+            self.error(format!(
+                "No OpenRouter provider pinned for {key}. Run /or-model to pin one."
+            ));
+        }
+        self.refresh_pin();
+    }
+
+    fn refresh_pin(&mut self) {
+        let Some(model) = self.current_model() else {
+            return;
+        };
+        if !routable(model) {
+            return;
+        }
+        let key = model.key();
+        let stale = self.pins.get(&key).is_some_and(|pin| {
+            pin.cost_at
+                .is_none_or(|at| now_ms().saturating_sub(at) >= COST_REFRESH_MS)
+        });
+        if stale {
+            self.send(Request::RefreshPin { model: key }, Pending::RefreshPin);
+        }
+    }
+
+    fn on_pin_cost(&mut self, change: CostChange) {
+        let Some(cost) = change.pin.cost else {
+            return;
+        };
+        let change_text = match change.previous {
+            Some(previous) => format!("{} → {}", crate::ui::cost(previous), crate::ui::cost(cost)),
+            None => crate::ui::cost(cost),
+        };
+        self.info(format!(
+            "OpenRouter estimated cost for {} ({} {}) updated: {change_text}.",
+            change.model, change.pin.provider, change.pin.quant
+        ));
+        self.pins.insert(change.model, change.pin);
+    }
+
+    fn open_endpoints(&mut self) {
+        let Some(model) = self.current_model() else {
+            return;
+        };
+        if model.provider != OPENROUTER {
+            self.error("/or-model: select an OpenRouter model first.");
+            return;
+        }
+        let key = model.key();
+        self.info(format!("Fetching endpoints for {key}…"));
+        self.send(Request::Endpoints { model: key }, Pending::Endpoints);
+    }
+
+    fn on_endpoints(&mut self, list: EndpointList) {
+        self.endpoint_model = list.model;
+        self.endpoints = list.rows;
+        self.endpoints
+            .sort_by(|a, b| a.cost().total_cmp(&b.cost()));
+        if self.endpoints.is_empty() {
+            self.error(format!(
+                "No tool-capable endpoints for {}.",
+                self.endpoint_model
+            ));
+            return;
+        }
+        self.endpoint_filter.clear();
+        self.endpoint_sel = self
+            .pins
+            .get(&self.endpoint_model)
+            .and_then(|pin| self.endpoints.iter().position(|row| row.tag == pin.tag))
+            .unwrap_or(0);
+        self.endpoint_view_only = self
+            .models
+            .iter()
+            .find(|m| m.key() == self.endpoint_model)
+            .is_some_and(|m| !routable(m));
+        self.endpoint_return = self.mode;
+        self.keymap.reset();
+        self.mode = Mode::Endpoints;
+    }
+
+    pub fn endpoint_matches(&self) -> Vec<&EndpointRow> {
+        let filter = self.endpoint_filter.to_lowercase();
+        self.endpoints
+            .iter()
+            .filter(|row| {
+                let hay = format!("{} {} {}", row.provider, row.quant, row.tag).to_lowercase();
+                filter.split_whitespace().all(|term| hay.contains(term))
+            })
+            .collect()
+    }
+
+    fn close_endpoints(&mut self) {
+        self.keymap.reset();
+        self.mode = self.endpoint_return;
+    }
+
+    fn move_endpoint(&mut self, delta: isize) {
+        let len = self.endpoint_matches().len() as isize;
+        if len > 0 {
+            self.endpoint_sel = (self.endpoint_sel as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    fn pick_endpoint(&mut self) {
+        let Some(row) = self
+            .endpoint_matches()
+            .get(self.endpoint_sel)
+            .map(|row| (*row).clone())
+        else {
+            return;
+        };
+        let view_only = self.endpoint_view_only;
+        let model = self.endpoint_model.clone();
+        self.close_endpoints();
+        if view_only {
+            return;
+        }
+        let now = now_ms();
+        let pin = Pin {
+            tag: row.tag.clone(),
+            provider: row.provider.clone(),
+            quant: row.quant.clone(),
+            cost: Some(row.cost()),
+            cost_at: Some(now),
+            pinned_at: now,
+        };
+        self.pins.insert(model.clone(), pin.clone());
+        self.send(Request::Pin { model: model.clone(), pin }, Pending::Pin);
+        self.info(format!("{model} → {} ({})", row.provider, row.quant));
+    }
+
+    pub fn pin_label(&self) -> Option<String> {
+        let model = self.current_model()?;
+        if model.provider != OPENROUTER {
+            return None;
+        }
+        match self.pins.get(&model.key()) {
+            Some(pin) => Some(match pin.cost {
+                Some(cost) => format!("{} {}", pin.provider, crate::ui::cost(cost)),
+                None => pin.provider.clone(),
+            }),
+            None if routable(model) => Some("unpinned".to_string()),
+            None => None,
+        }
     }
 
     fn redraw_chat(&mut self) {
@@ -988,6 +1182,10 @@ impl App {
             Action::CancelModels => self.close_models(),
             Action::ModelNext => self.move_model(1),
             Action::ModelPrev => self.move_model(-1),
+            Action::EndpointNext => self.move_endpoint(1),
+            Action::EndpointPrev => self.move_endpoint(-1),
+            Action::PickEndpoint => self.pick_endpoint(),
+            Action::CancelEndpoints => self.close_endpoints(),
             Action::SearchNext => {
                 if !self.hits.is_empty() {
                     self.hit_idx = (self.hit_idx + 1) % self.hits.len();
@@ -1093,6 +1291,8 @@ impl App {
                 self.new_conversation();
             }
             "new" => self.error("/new takes no arguments"),
+            "or-model" if args.is_empty() => self.open_endpoints(),
+            "or-model" => self.error("/or-model takes no arguments"),
             _ => self.error(format!("Unknown command: /{name}")),
         }
     }

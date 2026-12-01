@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
-    sync::mpsc,
+    sync::{mpsc, oneshot},
 };
 
-use crate::{AssistantMessage, ModelInfo};
+use crate::{AssistantMessage, EndpointRow, ModelInfo};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -32,6 +32,8 @@ pub struct StreamRequest<'a> {
     pub context: Value,
     pub reasoning: &'a str,
     pub session_id: &'a str,
+    /// OpenRouter endpoint tag this request is pinned to, if any.
+    pub pin: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +43,7 @@ enum Incoming {
     Fatal { error: String },
     Partial { id: u64, message: Value },
     Done { id: u64, message: Value },
+    Endpoints { id: u64, rows: Vec<EndpointRow> },
     Failed { id: u64, error: String },
 }
 
@@ -48,6 +51,7 @@ enum Incoming {
 struct Pending {
     exited: bool,
     streams: HashMap<u64, mpsc::UnboundedSender<StreamEvent>>,
+    endpoints: HashMap<u64, oneshot::Sender<Result<Vec<EndpointRow>, String>>>,
 }
 
 #[derive(Clone)]
@@ -147,6 +151,7 @@ impl Bridge {
             "context": request.context,
             "reasoning": request.reasoning,
             "sessionId": request.session_id,
+            "pin": request.pin,
         })
         .to_string();
         if process.input.send(line).is_err() {
@@ -159,6 +164,28 @@ impl Bridge {
             id,
             input: process.input,
         })
+    }
+
+    pub async fn endpoints(&self, model: &str) -> Result<Vec<EndpointRow>, String> {
+        let process = self.process().await?;
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = process.pending.lock().unwrap();
+            if pending.exited {
+                return Err("pi bridge exited; see the server log".to_string());
+            }
+            pending.endpoints.insert(id, tx);
+        }
+
+        let line = json!({"type": "endpoints", "id": id, "model": model}).to_string();
+        if process.input.send(line).is_err() {
+            process.pending.lock().unwrap().endpoints.remove(&id);
+            return Err("pi bridge exited; see the server log".to_string());
+        }
+
+        rx.await
+            .map_err(|_| "pi bridge exited; see the server log".to_string())?
     }
 }
 
@@ -249,7 +276,28 @@ async fn read_loop(
             Ok(Incoming::Done { id, message }) => {
                 (id, StreamEvent::Done(AssistantMessage(message)), true)
             }
-            Ok(Incoming::Failed { id, error }) => (id, StreamEvent::Failed(error), true),
+            Ok(Incoming::Endpoints { id, rows }) => {
+                let sender = pending.lock().unwrap().endpoints.remove(&id);
+                if let Some(sender) = sender {
+                    let _ = sender.send(Ok(rows));
+                }
+                continue;
+            }
+            Ok(Incoming::Failed { id, error }) => {
+                let endpoints = pending.lock().unwrap().endpoints.remove(&id);
+                match endpoints {
+                    Some(sender) => {
+                        let _ = sender.send(Err(error));
+                    }
+                    None => {
+                        let stream = pending.lock().unwrap().streams.remove(&id);
+                        if let Some(sender) = stream {
+                            let _ = sender.send(StreamEvent::Failed(error));
+                        }
+                    }
+                }
+                continue;
+            }
             Ok(Incoming::Ready { .. } | Incoming::Fatal { .. }) => continue,
             Err(e) => {
                 eprintln!("pi bridge: invalid output ({e}): {line}");
@@ -274,12 +322,18 @@ async fn read_loop(
     };
     eprintln!("{reason}");
 
-    let streams = {
+    let (streams, endpoints) = {
         let mut pending = pending.lock().unwrap();
         pending.exited = true;
-        std::mem::take(&mut pending.streams)
+        (
+            std::mem::take(&mut pending.streams),
+            std::mem::take(&mut pending.endpoints),
+        )
     };
     for (_, sender) in streams {
         let _ = sender.send(StreamEvent::Failed(reason.clone()));
+    }
+    for (_, sender) in endpoints {
+        let _ = sender.send(Err(reason.clone()));
     }
 }

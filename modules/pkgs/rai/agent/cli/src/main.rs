@@ -14,6 +14,7 @@ const CONFIG_PATH: &str = "/rai/config.json";
 const USER_CONFIG_PATH: &str = "/rai/user-config.json";
 const DB_PATH: &str = "/rai/db/rai.db";
 const SANDBOX_DIR: &str = "/rai/sandboxes";
+const PINS_PATH: &str = "/rai/pins.json";
 const SERVER_SOCKET: &str = "/rai/run/server.sock";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -93,6 +94,7 @@ async fn serve(workspace: String, system_prompt: String, pi_bridge: PathBuf) -> 
         system_prompt,
         bridge,
         user.default_model,
+        PathBuf::from(PINS_PATH),
     )?;
 
     let socket = Path::new(SERVER_SOCKET);

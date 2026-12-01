@@ -89,6 +89,16 @@ impl Workspace {
     }
 }
 
+pub fn pins_file() -> Result<PathBuf, String> {
+    let root = state_root()?;
+    fs::create_dir_all(&root).map_err(|e| format!("Failed to create {}: {e}", root.display()))?;
+    let path = root.join("openrouter-pins.json");
+    if !path.exists() {
+        fs::write(&path, "{}\n").map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
+    }
+    Ok(path)
+}
+
 fn state_root() -> Result<PathBuf, String> {
     let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),

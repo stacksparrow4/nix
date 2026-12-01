@@ -92,7 +92,10 @@ pub async fn run(
             break;
         }
 
-        let want_bar = matches!(app.mode, Mode::Insert | Mode::Search | Mode::Models);
+        let want_bar = matches!(
+            app.mode,
+            Mode::Insert | Mode::Search | Mode::Models | Mode::Endpoints
+        );
         if bar != Some(want_bar) {
             let style = if want_bar {
                 SetCursorStyle::SteadyBar

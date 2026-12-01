@@ -1,3 +1,4 @@
+mod pins;
 mod sandboxes;
 mod server;
 mod writer;
@@ -10,8 +11,8 @@ use std::{
 
 use async_trait::async_trait;
 use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, TurnStore, bash};
-use rai_ai::{Bridge, ModelInfo};
-use rai_protocol::{Event, SandboxInfo, Submitted};
+use rai_ai::{Bridge, EndpointRow, ModelInfo, Pin, routable};
+use rai_protocol::{CostChange, Event, SandboxInfo, Submitted};
 use rai_sandbox::UnixSocketSandbox;
 use rai_tree::{
     Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserBash,
@@ -21,10 +22,12 @@ use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 
 pub use server::serve;
+use pins::Pins;
 use sandboxes::SandboxPool;
 use writer::{ReadPool, Writer};
 
 const EVENT_CAPACITY: usize = 1024;
+const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_TURNS: usize = 200;
 const OTHER_SESSION: &str =
     "Earlier turns ran in another session sandbox; their files are not available here";
@@ -47,6 +50,7 @@ struct Inner {
     events: broadcast::Sender<Event>,
     gens: Mutex<HashMap<String, Running>>,
     sandboxes: Arc<SandboxPool>,
+    pins: Mutex<Pins>,
     finished: Notify,
 }
 
@@ -63,6 +67,7 @@ impl Runtime {
         system_prompt: String,
         bridge: Bridge,
         default_model: String,
+        pins_path: PathBuf,
     ) -> Result<Runtime, String> {
         let store = Store::open(&db_path)?;
         let recovered = store.recover()?;
@@ -89,6 +94,7 @@ impl Runtime {
                 events,
                 gens: Mutex::new(HashMap::new()),
                 sandboxes,
+                pins: Mutex::new(Pins::load(pins_path)),
                 finished: Notify::new(),
             }),
         })
@@ -104,6 +110,57 @@ impl Runtime {
 
     pub fn default_model(&self) -> &str {
         &self.inner.default_model
+    }
+
+    pub fn pins(&self) -> HashMap<String, Pin> {
+        self.inner.pins.lock().unwrap().all()
+    }
+
+    pub async fn endpoints(&self, model: &str) -> Result<Vec<EndpointRow>, String> {
+        self.inner.bridge.endpoints(model).await
+    }
+
+    pub fn pin(&self, model: String, pin: Pin) -> Result<(), String> {
+        self.inner.pins.lock().unwrap().set(model, pin)
+    }
+
+    /// Recompute a pin's estimated cost when it is a day old. Best effort:
+    /// failures leave the last known cost in place.
+    pub async fn refresh_pin(&self, model: &str) -> Option<CostChange> {
+        let (tag, previous) = {
+            let pins = self.inner.pins.lock().unwrap();
+            let pin = pins.get(model)?;
+            if pin
+                .cost_at
+                .is_some_and(|at| now_ms().saturating_sub(at) < COST_REFRESH_MS)
+            {
+                return None;
+            }
+            (pin.tag.clone(), pin.cost)
+        };
+
+        let rows = self.inner.bridge.endpoints(model).await.ok()?;
+        let row = rows.iter().find(|row| row.tag == tag)?;
+
+        let mut pins = self.inner.pins.lock().unwrap();
+        let current = pins.get(model)?;
+        if current.tag != tag {
+            return None;
+        }
+        let pin = Pin {
+            tag,
+            provider: row.provider.clone(),
+            quant: row.quant.clone(),
+            cost: Some(row.cost()),
+            cost_at: Some(now_ms()),
+            pinned_at: current.pinned_at,
+        };
+        pins.set(model.to_string(), pin.clone()).ok()?;
+        Some(CostChange {
+            model: model.to_string(),
+            pin,
+            previous,
+        })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -211,6 +268,13 @@ impl Runtime {
     ) -> Result<Submitted, String> {
         let model = self.inner.bridge.model(&model)?;
         let thinking = model.clamp_thinking(&thinking);
+        let key = model.key();
+        let pin = self.inner.pins.lock().unwrap().get(&key).map(|p| p.tag.clone());
+        if routable(&model) && pin.is_none() {
+            return Err(format!(
+                "No OpenRouter provider pinned for {key}. Run /or-model to pin one."
+            ));
+        }
         let (sandbox, mode) = self.inner.sandboxes.get(conn, &sandbox_id)?;
 
         let notice = if mode == SandboxMode::Session {
@@ -228,7 +292,7 @@ impl Runtime {
         let generation_model = if bash.is_some() {
             bash::NAME.to_string()
         } else {
-            model.key()
+            key
         };
 
         let id = new_id();
@@ -286,7 +350,15 @@ impl Runtime {
 
         tokio::spawn(
             self.clone()
-                .run_generation(generation.clone(), user.clone(), sandbox, model, thinking, cancel),
+                .run_generation(
+                    generation.clone(),
+                    user.clone(),
+                    sandbox,
+                    model,
+                    thinking,
+                    pin,
+                    cancel,
+                ),
         );
 
         Ok(Submitted {
@@ -341,6 +413,7 @@ impl Runtime {
         sandbox: Arc<UnixSocketSandbox>,
         model: ModelInfo,
         thinking: String,
+        pin: Option<String>,
         cancel: CancellationToken,
     ) {
         let outcome = if user.user_bash().is_some() {
@@ -362,6 +435,7 @@ impl Runtime {
                         model: &model,
                         thinking: &thinking,
                         system_prompt: &self.inner.system_prompt,
+                        pin: pin.as_deref(),
                         cancel: &cancel,
                     },
                     &generation.root_user_id,

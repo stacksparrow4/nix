@@ -1,4 +1,6 @@
-pub use rai_ai::{DEFAULT_THINKING, ModelInfo};
+pub use rai_ai::{
+    DEFAULT_THINKING, EndpointRow, ModelInfo, OPENROUTER, Pin, ROUTING_API, routable,
+};
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -27,6 +29,9 @@ pub enum Request {
         thinking: String,
     },
     Abort { generation: String },
+    Endpoints { model: String },
+    Pin { model: String, pin: Pin },
+    RefreshPin { model: String },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +57,19 @@ pub struct Submitted {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EndpointList {
+    pub model: String,
+    pub rows: Vec<EndpointRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CostChange {
+    pub model: String,
+    pub pin: Pin,
+    pub previous: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExchangeView {
     pub user_id: NodeId,
     pub chain: Vec<NodeSummary>,
@@ -67,6 +85,8 @@ pub enum Response {
     Node(Option<Node>),
     Sandboxes(Vec<SandboxInfo>),
     Submitted(Submitted),
+    Endpoints(EndpointList),
+    PinCost(Option<CostChange>),
     Ok,
 }
 
@@ -88,6 +108,7 @@ pub struct Hello {
     pub models: Vec<ModelInfo>,
     pub default_model: String,
     pub generations: Vec<Generation>,
+    pub pins: std::collections::HashMap<String, Pin>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -5,6 +5,15 @@ import { createInterface } from "node:readline";
 const write = process.stdout.write.bind(process.stdout);
 for (const level of ["log", "info", "warn", "debug"]) console[level] = console.error;
 
+const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const HTTP_TIMEOUT_MS = 20_000;
+const PERCENTILE = /^p\d+$/;
+
+const price = (value) => {
+	const n = Number(value ?? 0);
+	return Number.isFinite(n) ? n * 1e6 : 0;
+};
+
 const PARTIAL_INTERVAL_MS = 50;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SESSION_SWEEP_MS = 60 * 1000;
@@ -70,7 +79,94 @@ function findModel(key) {
 	return runtime.getModel(key.slice(0, slash), key.slice(slash + 1));
 }
 
-async function stream({ id, model: key, context, reasoning, sessionId }) {
+async function authHeaders() {
+	try {
+		const auth = await runtime.getAuth("openrouter");
+		const key = auth?.auth?.apiKey;
+		if (key) return { Authorization: `Bearer ${key}` };
+	} catch (e) {
+		console.error(`openrouter auth: ${message(e)}`);
+	}
+	return {};
+}
+
+async function getJson(path) {
+	const response = await fetch(`${OPENROUTER_API}${path}`, {
+		headers: await authHeaders(),
+		signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+	});
+	if (!response.ok) throw new Error(`${path} returned ${response.status}`);
+	return response.json();
+}
+
+let zdrList;
+
+function zdrEndpoints() {
+	zdrList ??= getJson("/endpoints/zdr")
+		.then((body) => {
+			if (!Array.isArray(body?.data)) throw new Error("unexpected ZDR endpoint list shape");
+			return body.data;
+		})
+		.catch((e) => {
+			zdrList = undefined;
+			throw e;
+		});
+	return zdrList;
+}
+
+async function listEndpoints({ id, model: key }) {
+	try {
+		const model = findModel(key);
+		if (!model) throw new Error(`Unknown model '${key}'`);
+		const path = model.id.split("/").map(encodeURIComponent).join("/");
+		const endpoints = (await getJson(`/models/${path}/endpoints`))?.data?.endpoints;
+		if (!Array.isArray(endpoints)) throw new Error("unexpected endpoint list shape");
+
+		let zdr;
+		try {
+			const list = await zdrEndpoints();
+			const canonical = endpoints.find((e) => typeof e.model_id === "string")?.model_id;
+			zdr = new Set(
+				list
+					.filter((e) => !canonical || e.model_id === canonical)
+					.map((e) => String(e.tag)),
+			);
+		} catch {
+			zdr = undefined;
+		}
+
+		const rows = [];
+		for (const endpoint of endpoints) {
+			const params = Array.isArray(endpoint.supported_parameters) ? endpoint.supported_parameters : [];
+			const tag = typeof endpoint.tag === "string" ? endpoint.tag : "";
+			if (!params.includes("tools") || !tag) continue;
+			const pricing = endpoint.pricing ?? {};
+			const throughput = Object.entries(endpoint.throughput_last_30m ?? {})
+				.filter(([level]) => PERCENTILE.test(level))
+				.map(([level, value]) => {
+					const tps = Number(value);
+					return { level, tps: Number.isFinite(tps) && tps > 0 ? tps : null };
+				})
+				.sort((a, b) => Number(a.level.slice(1)) - Number(b.level.slice(1)));
+			rows.push({
+				tag,
+				provider: typeof endpoint.provider_name === "string" ? endpoint.provider_name : tag,
+				quant: String(endpoint.quantization ?? "unknown").toLowerCase(),
+				zdr: zdr ? zdr.has(tag) : null,
+				context: typeof endpoint.context_length === "number" ? endpoint.context_length : null,
+				prompt: price(pricing.prompt),
+				completion: price(pricing.completion),
+				cache_read: price(pricing.input_cache_read),
+				throughput,
+			});
+		}
+		send({ type: "endpoints", id, rows });
+	} catch (e) {
+		send({ type: "failed", id, error: message(e) });
+	}
+}
+
+async function stream({ id, model: key, context, reasoning, sessionId, pin }) {
 	const model = findModel(key);
 	if (!model) {
 		send({ type: "failed", id, error: `Unknown model '${key}'` });
@@ -89,12 +185,25 @@ async function stream({ id, model: key, context, reasoning, sessionId }) {
 		latest = undefined;
 	};
 
+	const options = {
+		reasoning: reasoning === "off" ? undefined : reasoning,
+		sessionId,
+		signal: controller.signal,
+	};
+	if (model.provider === "openrouter") {
+		options.headers = { "x-openrouter-metadata": "enabled" };
+	}
+	if (pin && model.api === "openai-completions") {
+		options.onPayload = (payload) => {
+			if (payload && typeof payload === "object") {
+				payload.provider = { only: [pin], allow_fallbacks: false };
+			}
+			return payload;
+		};
+	}
+
 	try {
-		const events = runtime.streamSimple(model, context, {
-			reasoning: reasoning === "off" ? undefined : reasoning,
-			sessionId,
-			signal: controller.signal,
-		});
+		const events = runtime.streamSimple(model, context, options);
 		for await (const event of events) {
 			if (event.partial) {
 				latest = event.partial;
@@ -129,6 +238,9 @@ input.on("line", (line) => {
 			break;
 		case "abort":
 			controllers.get(msg.id)?.abort();
+			break;
+		case "endpoints":
+			void listEndpoints(msg);
 			break;
 		default:
 			console.error(`pi bridge: unknown request type ${msg.type}`);

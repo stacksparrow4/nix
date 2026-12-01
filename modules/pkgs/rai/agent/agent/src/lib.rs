@@ -51,6 +51,7 @@ pub struct RunContext<'a> {
     pub model: &'a ModelInfo,
     pub thinking: &'a str,
     pub system_prompt: &'a str,
+    pub pin: Option<&'a str>,
     pub cancel: &'a CancellationToken,
 }
 
@@ -264,6 +265,7 @@ impl Agent {
             bridge,
             model,
             thinking,
+            pin,
             cancel,
             ..
         } = *ctx;
@@ -274,6 +276,7 @@ impl Agent {
             context,
             reasoning: thinking,
             session_id,
+            pin,
         };
         let mut stream = match bridge.stream(request).await {
             Ok(stream) => stream,

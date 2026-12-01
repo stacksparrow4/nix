@@ -22,7 +22,7 @@ use crate::{
     prompt::system_prompt,
     sandbox, signals,
     volumes::{VolAccess, VolType, pi_volume, volume},
-    workspace::Workspace,
+    workspace::{self, Workspace},
 };
 
 pub const SUBCOMMAND: &str = "__serve";
@@ -205,6 +205,7 @@ pub fn run() -> Result<(), String> {
     let agent = env::var("SPRRW_RAI_AGENT").map_err(|_| "SPRRW_RAI_AGENT is not set")?;
     let pi_bridge =
         env::var("SPRRW_RAI_PI_BRIDGE").map_err(|_| "SPRRW_RAI_PI_BRIDGE is not set")?;
+    let pins = workspace::pins_file()?;
 
     let config_dir = tempdir().map_err(|e| format!("Failed to create config dir: {e}"))?;
     let config_path = config_dir.path().join("config.json");
@@ -228,6 +229,12 @@ pub fn run() -> Result<(), String> {
         plan.user_config.display(),
         "/rai/user-config.json",
         VolAccess::Ro,
+        VolType::File,
+    ))
+    .args(volume(
+        pins.display(),
+        "/rai/pins.json",
+        VolAccess::Rw,
         VolType::File,
     ))
     .args(pi_volume("auth.json", VolAccess::Rw, VolType::File))

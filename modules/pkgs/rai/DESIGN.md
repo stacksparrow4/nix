@@ -9,6 +9,7 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - Each server only mounts its own workspace's `sandboxes/`, so it can reach only that workspace's tool boxes.
 - Sandbox identity comes from the trusted `<id>.json` path, never from the sandbox.
 - `$XDG_CONFIG_HOME/rai/config.json` only holds `defaultModel`. Only the server box gets it, mounted read-only at `/rai/user-config.json`. The wrapper only checks it exists; the agent parses it.
+- OpenRouter provider pins are global state, not workspace state: `$XDG_STATE_HOME/rai/openrouter-pins.json`, mounted read-write into the server box only at `/rai/pins.json`. The wrapper creates the file; the server owns it. Every workspace's server shares the file, so concurrent writes are last-writer-wins.
 - Providers, models and credentials come only from pi: `~/.pi/agent/auth.json` (rw, OAuth refresh), `models.json` (ro) and `models-store.json` (rw), mounted into the server box only, at the same paths as the pi harness. They are never in env, argv or `/rai/config.json`. Clients only ever see `ModelInfo` (provider, api, id, context window, thinking levels).
 - The client box has no network and no tool sockets. Tools never cross the client↔server protocol.
 - A TUI may use the shared sandboxes and its own session only. Beyond that check the server trusts client requests. Prefer simple, readable code over defensive code.
@@ -22,6 +23,7 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - Generations belong to the server, not a connection, and fix their sandbox for their whole run.
 - Session sandboxes are one per TUI and never reused.
 - A tool call and its result share one turn node. Every stored turn has all calls answered.
+- OpenRouter endpoint lists are fetched by `pi-bridge.mjs` (it owns pi's credential resolution) and enforced there: the server passes a pin tag with each stream request and the bridge injects `provider: {only: [tag], allow_fallbacks: false}` plus `x-openrouter-metadata: enabled`. A generation captures its pin at submit, like its model and thinking level. Only `openai-completions` models can be pinned; other transports get a view-only endpoint table.
 - All model calls go through pi-ai via `pi-bridge.mjs`, a Node process owned by the server that uses pi-coding-agent's `ModelRuntime` (same `models.json`/`auth.json` semantics as pi). It runs on the `node_modules` of the pinned `pi` flake input, so rai and pi always share one pi version. If it dies, running generations fail and the next request restarts it.
 - A turn's `message` is a pi-ai `AssistantMessage`, stored as opaque JSON and replayed verbatim (signatures included). While streaming it is the latest partial from the bridge; after a crash it is that partial marked `aborted`. Rust only reads it through the accessors in `rai_ai::AssistantMessage`. Turns whose message ended in `error`/`aborted` are not replayed, nor are their tool results.
 - Model keys are `<pi provider id>/<model id>`. `sessionId` is the conversation's root node id; the bridge frees session resources after 30 idle minutes.
@@ -50,4 +52,4 @@ Pi-style sessions, compaction, branch summaries, labels, extensions, server→cl
 - Flags: `--vm --remote --local --agents --notes --bare --search --system --allow-testing`, with their prompt variants.
 - Client options: initial prompt, headless/RPC client.
 - Cost display, thinking level colours for the editor border.
-- Port pi extensions: ask-mode, goal, brave-search, notify, subagent, btw, footer, cache-warming, openrouter.
+- Port pi extensions: ask-mode, goal, brave-search, notify, subagent, btw, footer, cache-warming.
