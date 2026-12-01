@@ -356,8 +356,78 @@ fn endpoint_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usiz
     cursor
 }
 
+fn fixed(x: f64, digits: usize) -> String {
+    let scale = 10f64.powi(digits as i32);
+    format!("{:.digits$}", (x * scale).round() / scale)
+}
+
+fn context_tokens(n: u64) -> String {
+    let n = n as f64;
+    if n < 1e3 {
+        format!("{n}")
+    } else if n < 1e4 {
+        format!("{}k", fixed(n / 1e3, 1))
+    } else if n < 1e6 {
+        format!("{}k", (n / 1e3).round())
+    } else if n < 1e7 {
+        format!("{}M", fixed(n / 1e6, 1))
+    } else {
+        format!("{}M", (n / 1e6).round())
+    }
+}
+
+fn context(app: &App) -> Span<'static> {
+    let window = app.current_model().map_or(0, |m| m.context_window);
+    let used = app
+        .conv
+        .nodes
+        .iter()
+        .rev()
+        .filter_map(|n| n.turn())
+        .filter(|t| !matches!(t.message.pi_stop_reason(), Some("aborted" | "error")))
+        .find_map(|t| t.message.usage())
+        .map_or(0, |u| u.total);
+    let (text, percent) = if window > 0 {
+        let percent = used as f64 * 100.0 / window as f64;
+        (format!("{used}/{} ({}%)", context_tokens(window), fixed(percent, 1)), percent)
+    } else {
+        (format!("?/{} (?)", context_tokens(window)), 0.0)
+    };
+    let color = if percent > 90.0 {
+        ERROR
+    } else if percent > 70.0 {
+        WARNING
+    } else {
+        DIM
+    };
+    Span::styled(text, fg(color))
+}
+
+fn truncate_spans(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|s| width(&s.content)).sum();
+    if total <= max {
+        return spans;
+    }
+    let mut out = vec![];
+    let mut used = 0;
+    for span in spans {
+        let w = width(&span.content);
+        if used + w < max {
+            used += w;
+            out.push(span);
+            continue;
+        }
+        let keep = truncate(&span.content, max - used);
+        out.push(Span::styled(keep.trim_end_matches('…').to_string(), span.style));
+        break;
+    }
+    out.push(Span::styled("…", fg(DIM)));
+    out
+}
+
 fn footer(app: &App, w: usize) -> Line<'static> {
-    let mut parts = vec![];
+    let dim = fg(DIM);
+    let mut parts: Vec<Span<'static>> = vec![];
     let usage = app
         .conv
         .nodes
@@ -367,20 +437,26 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     if let Some(u) = &usage {
         let prompt = u.input + u.cache_read + u.cache_write;
         if prompt > 0 {
-            parts.push(format!("CH{:.1}%", u.cache_read as f64 * 100.0 / prompt as f64));
+            parts.push(Span::styled(
+                format!("CH{:.1}%", u.cache_read as f64 * 100.0 / prompt as f64),
+                dim,
+            ));
         }
     }
-    if let Some(m) = app.current_model() {
-        let used = usage.as_ref().map_or(0, |u| u.total);
-        parts.push(format!("{}/{}", tokens(used), tokens(m.context_window)));
-    }
+    parts.push(context(app));
     if let Some(tps) = &app.tps {
-        parts.push(tps.clone());
+        parts.push(Span::styled(tps.clone(), dim));
     }
     if !app.gens.is_empty() {
-        parts.push(format!("{} running", app.gens.len()));
+        parts.push(Span::styled(format!("{} running", app.gens.len()), dim));
     }
-    let left = parts.join(" ");
+    let mut left: Vec<Span<'static>> = vec![];
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            left.push(Span::styled(" ", dim));
+        }
+        left.push(part);
+    }
 
     let sandbox = match app.selected_sandbox() {
         Some(s) if s.mode == SandboxMode::None => None,
@@ -405,25 +481,20 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .collect::<Vec<String>>()
         .join(" · ");
 
-    let lw = width(&left);
+    let lw: usize = left.iter().map(|s| width(&s.content)).sum();
     let rw = width(&right);
-    let dim = fg(DIM);
     if lw + 2 + rw <= w {
-        return Line::from(vec![
-            Span::styled(left, dim),
-            Span::raw(" ".repeat(w - lw - rw)),
-            Span::styled(right, dim),
-        ]);
+        left.push(Span::raw(" ".repeat(w - lw - rw)));
+        left.push(Span::styled(right, dim));
+        return Line::from(left);
     }
     let avail = w.saturating_sub(lw + 2);
     if avail > 0 {
         let right = truncate(&right, avail);
         let pad = w.saturating_sub(lw + width(&right));
-        return Line::from(vec![
-            Span::styled(left, dim),
-            Span::raw(" ".repeat(pad)),
-            Span::styled(right, dim),
-        ]);
+        left.push(Span::raw(" ".repeat(pad)));
+        left.push(Span::styled(right, dim));
+        return Line::from(left);
     }
-    Line::from(Span::styled(truncate(&left, w), dim))
+    Line::from(truncate_spans(left, w))
 }
