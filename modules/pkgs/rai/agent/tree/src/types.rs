@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rai_ai::{AssistantBlock, StopReason, Usage};
+use rai_ai::{AssistantMessage, Block, StopReason, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -144,55 +144,20 @@ pub struct ToolResult {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TurnPayload {
-    pub provider: String,
-    pub api: String,
-    pub model: String,
-    #[serde(default)]
-    pub content: Vec<AssistantBlock>,
+    pub message: AssistantMessage,
     #[serde(default)]
     pub tool_results: BTreeMap<String, ToolResult>,
-    #[serde(default)]
-    pub usage: Option<Usage>,
-    #[serde(default)]
-    pub stop_reason: Option<StopReason>,
     #[serde(default)]
     pub error: Option<String>,
 }
 
-pub struct ToolCallRef<'a> {
-    pub id: &'a str,
-    pub name: &'a str,
-    pub arguments: &'a Value,
-}
-
 impl TurnPayload {
-    pub fn tool_calls(&self) -> Vec<ToolCallRef<'_>> {
-        self.content
-            .iter()
-            .filter_map(|b| match b {
-                AssistantBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } => Some(ToolCallRef {
-                    id,
-                    name,
-                    arguments,
-                }),
-                _ => None,
-            })
-            .collect()
+    pub fn tool_calls(&self) -> Vec<ToolCall<'_>> {
+        self.message.tool_calls()
     }
 
     pub fn text(&self) -> String {
-        self.content
-            .iter()
-            .filter_map(|b| match b {
-                AssistantBlock::Text { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        self.message.text()
     }
 
     pub fn fill_missing_results(&mut self) {
@@ -312,9 +277,10 @@ impl Node {
                 let label = if !text.trim().is_empty() {
                     one_line(&text, 200)
                 } else if t
-                    .content
+                    .message
+                    .blocks()
                     .iter()
-                    .any(|b| matches!(b, AssistantBlock::Thinking { .. }))
+                    .any(|b| matches!(b, Block::Thinking { .. }))
                 {
                     "(thinking)".to_string()
                 } else {
@@ -352,9 +318,12 @@ impl Node {
     }
 
     pub fn mark_aborted(&mut self) {
+        let streaming = self.status == NodeStatus::Streaming;
         if let Some(turn) = self.turn_mut() {
+            if streaming {
+                turn.message.mark_aborted();
+            }
             turn.fill_missing_results();
-            turn.stop_reason = Some(StopReason::Aborted);
         }
         self.status = NodeStatus::Aborted;
         self.stop_reason = Some(StopReason::Aborted);

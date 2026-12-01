@@ -2,7 +2,9 @@
   perSystem =
     {
       pkgs,
+      pkgsUnstable,
       lib,
+      inputs',
       self',
       ...
     }:
@@ -13,11 +15,26 @@
           agentWorkspace = (pkgs.callPackage ./agent/_Cargo.nix { }).workspaceMembers;
           agent = agentWorkspace.rai-cli.build;
           tools = agentWorkspace.rai-tools.build;
+          piUpstream = inputs'.pi.packages.pi.override {
+            wl-clipboard = pkgs.emptyDirectory;
+            xclip = pkgs.emptyDirectory;
+          };
+          piBridge = pkgs.runCommand "rai-pi-bridge" { } ''
+            mkdir -p $out/lib $out/bin
+            cp ${./pi-bridge.mjs} $out/lib/pi-bridge.mjs
+            ln -s ${piUpstream}/lib/pi/node_modules $out/lib/node_modules
+            cat > $out/bin/rai-pi-bridge <<EOF
+            #!${pkgs.runtimeShell}
+            exec ${pkgsUnstable.nodejs_22}/bin/node $out/lib/pi-bridge.mjs
+            EOF
+            chmod +x $out/bin/rai-pi-bridge
+          '';
           raiWrapper = pkgs.writeShellApplication {
             name = "rai";
             text = ''
               export SPRRW_RAI_AGENT=${agent}/bin/rai-agent
               export SPRRW_RAI_TOOLS=${tools}/bin/rai-tools
+              export SPRRW_RAI_PI_BRIDGE=${piBridge}/bin/rai-pi-bridge
               export PATH="${lib.makeBinPath [ self'.packages.box ]}:$PATH"
 
               exec ${wrapper}/bin/rai "$@"

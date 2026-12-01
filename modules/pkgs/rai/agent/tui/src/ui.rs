@@ -185,14 +185,15 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .nodes
         .iter()
         .rev()
-        .find_map(|n| n.turn().and_then(|t| t.usage.clone()));
+        .find_map(|n| n.turn().and_then(|t| t.message.usage()));
     if let Some(u) = &usage {
-        if u.input > 0 {
-            parts.push(format!("CH{:.1}%", u.cache_read as f64 * 100.0 / u.input as f64));
+        let prompt = u.input + u.cache_read + u.cache_write;
+        if prompt > 0 {
+            parts.push(format!("CH{:.1}%", u.cache_read as f64 * 100.0 / prompt as f64));
         }
     }
     if let Some(m) = app.current_model() {
-        let used = usage.as_ref().map_or(0, |u| u.input + u.output);
+        let used = usage.as_ref().map_or(0, |u| u.total);
         parts.push(format!("{}/{}", tokens(used), tokens(m.context_window)));
     }
     if let Some(tps) = &app.tps {
@@ -211,7 +212,10 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         },
         None => "no sandbox".to_string(),
     };
-    let right = format!("{sandbox} · {}", app.model);
+    let right = match app.current_model() {
+        Some(m) if m.reasoning() => format!("{sandbox} · {} · {}", app.model, app.effective_thinking()),
+        _ => format!("{sandbox} · {}", app.model),
+    };
 
     let lw = width(&left);
     let rw = width(&right);

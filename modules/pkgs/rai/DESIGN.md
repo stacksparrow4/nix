@@ -8,28 +8,30 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - Agent cannot create sandboxes; only the supervisor and `rai __sandbox` do.
 - Each server only mounts its own workspace's `sandboxes/`, so it can reach only that workspace's tool boxes.
 - Sandbox identity comes from the trusted `<id>.json` path, never from the sandbox.
-- Providers, models and credentials come only from `$XDG_CONFIG_HOME/rai/config.json`. Only the server box gets it, mounted read-only at `/rai/user-config.json`; it is never in env, argv or the internal `/rai/config.json`. The wrapper only checks it exists; the agent parses it. Clients only ever see `ModelInfo` (provider name, api, id, context window).
+- `$XDG_CONFIG_HOME/rai/config.json` only holds `defaultModel`. Only the server box gets it, mounted read-only at `/rai/user-config.json`. The wrapper only checks it exists; the agent parses it.
+- Providers, models and credentials come only from pi: `~/.pi/agent/auth.json` (rw, OAuth refresh), `models.json` (ro) and `models-store.json` (rw), mounted into the server box only, at the same paths as the pi harness. They are never in env, argv or `/rai/config.json`. Clients only ever see `ModelInfo` (provider, api, id, context window, thinking levels).
 - The client box has no network and no tool sockets. Tools never cross the client↔server protocol.
 - A TUI may use the shared sandboxes and its own session only. Beyond that check the server trusts client requests. Prefer simple, readable code over defensive code.
 
 ## Invariants
 - Workspace key = shared cwd path only (or `general`). No flag may change it; all cwd launches share one DB and one set of sandboxes.
 - Launch flags only pick the starting mode and model. They are a soft default, not a limit.
-- Sandbox mode and model are per-TUI state, sent with every `Submit`. Generations fix their model for their whole run.
+- Sandbox mode, model and thinking level are per-TUI state, sent with every `Submit`. Generations fix their model and thinking level for their whole run.
 - Models are referred to as `<provider>/<id>`; provider names cannot contain `/`, ids can.
 - The system prompt is one per workspace, the same in every mode, never mentions the mode, and is not stored in the tree.
 - Generations belong to the server, not a connection, and fix their sandbox for their whole run.
 - Session sandboxes are one per TUI and never reused.
 - A tool call and its result share one turn node. Every stored turn has all calls answered.
+- All model calls go through pi-ai via `pi-bridge.mjs`, a Node process owned by the server that uses pi-coding-agent's `ModelRuntime` (same `models.json`/`auth.json` semantics as pi). It runs on the `node_modules` of the pinned `pi` flake input, so rai and pi always share one pi version. If it dies, running generations fail and the next request restarts it.
+- A turn's `message` is a pi-ai `AssistantMessage`, stored as opaque JSON and replayed verbatim (signatures included). While streaming it is the latest partial from the bridge; after a crash it is that partial marked `aborted`. Rust only reads it through the accessors in `rai_ai::AssistantMessage`. Turns whose message ended in `error`/`aborted` are not replayed, nor are their tool results.
+- Model keys are `<pi provider id>/<model id>`. `sessionId` is the conversation's root node id; the bridge frees session resources after 30 idle minutes.
+- Thinking level is client-held (starts at `medium`, clamped to the model like pi), sent with `Submit` and recorded in the turn's message.
 
 ## Non-obvious choices (do not "simplify")
 - Two locks: supervisor holds `server.lock` (passed as fd 3) for its lifetime; `launch.lock` serialises launchers.
 - Launcher holds a connection to the server until its client exits, to prevent the server exiting before the client connects. It reads only the first byte (`hello`) and discards the rest.
 - Sandbox lifetime is its single server connection; the server connects to sandboxes, never the reverse.
-- Turns store `provider`/`api`/`model` for cross-provider replay and usage attribution. `provider` is the user's config name, `api` the provider type.
-- Each provider `type` is a module in `agent/ai` with its own `Settings` (including `models`) and a `build` function, plus one variant in `registry::ProviderConfig`. A provider instance serves all its models; the model id is passed per request.
 - No schema migrations: bump `SCHEMA_VERSION` and old databases are refused.
-- TLS uses rustls+ring to avoid building `aws-lc-sys` under `buildRustCrate`.
 - TUI is inline (scrollback), not alternate screen; only the tree graph uses the alternate screen.
 
 ## Rejected
@@ -47,7 +49,5 @@ Pi-style sessions, compaction, branch summaries, labels, extensions, server→cl
 - `AGENTS.md` loading (when, and whether to store it).
 - Flags: `--vm --remote --local --agents --notes --bare --search --system --allow-testing`, with their prompt variants.
 - Client options: initial prompt, headless/RPC client.
-- More provider types (Anthropic, OpenAI responses, ...).
-- Thinking level (client-held, sent with `Submit`).
 - Cost display, thinking level colours for the editor border.
 - Port pi extensions: ask-mode, goal, brave-search, notify, subagent, btw, footer, cache-warming, openrouter.

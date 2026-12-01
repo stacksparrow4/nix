@@ -3,14 +3,18 @@ pub mod bash;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rai_ai::{Accumulator, Message, Model, Request, StopReason};
+use rai_ai::{
+    AssistantMessage, Bridge, ModelInfo, StopReason, StreamEvent, StreamRequest,
+};
 use rai_sandbox::Sandbox;
 use rai_tree::{
     ABORTED_RESULT, Body, Node, NodeStatus, ToolResult, TurnPayload, new_id, now_ms,
 };
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+const ABORT_GRACE: Duration = Duration::from_secs(10);
 
 #[async_trait]
 pub trait TurnStore: Send + Sync {
@@ -43,44 +47,60 @@ pub struct Agent {
 pub struct RunContext<'a> {
     pub store: &'a dyn TurnStore,
     pub sandbox: &'a dyn Sandbox,
-    pub model: &'a Model,
+    pub bridge: &'a Bridge,
+    pub model: &'a ModelInfo,
+    pub thinking: &'a str,
     pub system_prompt: &'a str,
     pub cancel: &'a CancellationToken,
 }
 
+struct Call {
+    id: String,
+    name: String,
+    arguments: Value,
+    error: Option<String>,
+}
+
 enum StreamEnd {
-    Finished(Option<StopReason>),
+    Finished(StopReason),
     Aborted,
     Error(String),
 }
 
-pub fn build_messages(path: &[Node]) -> Vec<Message> {
+pub fn build_messages(path: &[Node]) -> Vec<Value> {
     let mut messages = vec![];
     for node in path {
         match &node.body {
-            Body::User(u) => match &u.bash {
-                Some(bash) if bash.exclude => {}
-                Some(bash) => messages.push(Message::User {
-                    text: bash::context(bash),
-                }),
-                None => messages.push(Message::User {
-                    text: u.text.clone(),
-                }),
-            },
+            Body::User(u) => {
+                let text = match &u.bash {
+                    Some(bash) if bash.exclude => continue,
+                    Some(bash) => bash::context(bash),
+                    None => u.text.clone(),
+                };
+                messages.push(json!({
+                    "role": "user",
+                    "content": text,
+                    "timestamp": node.created_at,
+                }));
+            }
             Body::Turn(t) => {
-                messages.push(Message::Assistant {
-                    content: t.content.clone(),
-                });
+                if !t.message.is_replayable() {
+                    continue;
+                }
+                messages.push(t.message.0.clone());
                 for call in t.tool_calls() {
                     let (content, is_error) = match t.tool_results.get(call.id) {
-                        Some(r) => (r.content.clone(), r.is_error),
-                        None => (ABORTED_RESULT.to_string(), true),
+                        Some(r) => (r.content.as_str(), r.is_error),
+                        None => (ABORTED_RESULT, true),
                     };
-                    messages.push(Message::ToolResult {
-                        call_id: call.id.to_string(),
-                        content,
-                        is_error,
-                    });
+                    messages.push(json!({
+                        "role": "toolResult",
+                        "toolCallId": call.id,
+                        "toolName": call.name,
+                        "content": [{"type": "text", "text": content}],
+                        "isError": is_error,
+                        "timestamp": node.created_at,
+                    }));
                 }
             }
         }
@@ -90,12 +110,6 @@ pub fn build_messages(path: &[Node]) -> Vec<Message> {
 
 fn turn(node: &mut Node) -> &mut TurnPayload {
     node.turn_mut().expect("turn node")
-}
-
-fn apply_snapshot(node: &mut Node, acc: &Accumulator, complete: bool) {
-    let t = turn(node);
-    t.content = acc.snapshot(complete);
-    t.usage = acc.usage.clone();
 }
 
 impl Agent {
@@ -111,8 +125,10 @@ impl Agent {
             store,
             sandbox,
             model,
+            thinking,
             system_prompt,
             cancel,
+            ..
         } = *ctx;
         let mut leaf = user_id.to_string();
         let mut turns = 0usize;
@@ -129,29 +145,24 @@ impl Agent {
             }
 
             let path = store.path(&leaf).await?;
-            let exchange_root_id = path
-                .last()
-                .map(|n| n.exchange_root_id.clone())
-                .ok_or_else(|| format!("node {leaf} not found"))?;
-
-            let info = model.info.clone();
-            let request = Request {
-                system: system_prompt.to_string(),
-                messages: build_messages(&path),
-                tools: vec![bash::tool()],
+            let (Some(root), Some(last)) = (path.first(), path.last()) else {
+                return Err(format!("node {leaf} not found"));
             };
+            let session_id = root.id.clone();
+            let exchange_root_id = last.exchange_root_id.clone();
+
+            let context = json!({
+                "systemPrompt": system_prompt,
+                "messages": build_messages(&path),
+                "tools": [bash::tool()],
+            });
 
             let mut node = Node {
                 id: new_id(),
                 parent_id: Some(leaf.clone()),
                 body: Body::Turn(TurnPayload {
-                    provider: info.provider,
-                    api: info.api,
-                    model: info.model,
-                    content: vec![],
+                    message: AssistantMessage::pending(model, thinking, now_ms()),
                     tool_results: Default::default(),
-                    usage: None,
-                    stop_reason: None,
                     error: None,
                 }),
                 status: NodeStatus::Streaming,
@@ -162,8 +173,8 @@ impl Agent {
             };
             store.insert_turn(&node).await?;
 
-            let stop = match self.stream_turn(model, &request, &mut node, store, cancel).await? {
-                StreamEnd::Finished(stop) => stop.unwrap_or(StopReason::Stop),
+            let stop = match self.stream_turn(ctx, context, &session_id, &mut node).await? {
+                StreamEnd::Finished(stop) => stop,
                 StreamEnd::Aborted => {
                     finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
                     store.update_turn(&node).await?;
@@ -176,38 +187,29 @@ impl Agent {
                 }
             };
 
-            let calls: Vec<(String, String, serde_json::Value)> = turn(&mut node)
+            let calls: Vec<Call> = turn(&mut node)
                 .tool_calls()
                 .iter()
-                .map(|c| (c.id.to_string(), c.name.to_string(), c.arguments.clone()))
+                .map(|c| Call {
+                    id: c.id.to_string(),
+                    name: c.name.to_string(),
+                    arguments: c.arguments.clone(),
+                    error: c.error.map(str::to_string),
+                })
                 .collect();
 
             if calls.is_empty() {
-                let (status, error) = match stop {
-                    StopReason::Error => (
-                        NodeStatus::Error,
-                        Some("The provider stopped the response".to_string()),
-                    ),
-                    _ => (NodeStatus::Complete, None),
-                };
-                node.status = status;
+                node.status = NodeStatus::Complete;
                 node.stop_reason = Some(stop);
-                let t = turn(&mut node);
-                t.stop_reason = Some(stop);
-                t.error = error.clone();
                 store.update_turn(&node).await?;
-                return Ok(match error {
-                    Some(e) => Outcome::Error(e),
-                    None => Outcome::Done,
-                });
+                return Ok(Outcome::Done);
             }
 
             node.status = NodeStatus::RunningTools;
             node.stop_reason = Some(StopReason::ToolUse);
-            turn(&mut node).stop_reason = Some(StopReason::ToolUse);
             store.update_turn(&node).await?;
 
-            for (id, name, args) in calls {
+            for call in calls {
                 if cancel.is_cancelled() {
                     finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
                     store.update_turn(&node).await?;
@@ -215,9 +217,9 @@ impl Agent {
                 }
 
                 let started = Instant::now();
-                let (mut result, end) = self.run_tool(sandbox, &name, &args, cancel).await;
+                let (mut result, end) = self.run_tool(sandbox, &call, cancel).await;
                 result.duration_ms = Some(started.elapsed().as_millis() as u64);
-                turn(&mut node).tool_results.insert(id, result);
+                turn(&mut node).tool_results.insert(call.id, result);
 
                 match end {
                     ToolEnd::Done => {}
@@ -252,64 +254,108 @@ impl Agent {
 
     async fn stream_turn(
         &self,
-        model: &Model,
-        request: &Request,
+        ctx: &RunContext<'_>,
+        context: Value,
+        session_id: &str,
         node: &mut Node,
-        store: &dyn TurnStore,
-        cancel: &CancellationToken,
     ) -> Result<StreamEnd, String> {
-        let mut rx = model.stream(request);
-        let mut acc = Accumulator::default();
+        let RunContext {
+            store,
+            bridge,
+            model,
+            thinking,
+            cancel,
+            ..
+        } = *ctx;
+
+        let key = model.key();
+        let request = StreamRequest {
+            model: &key,
+            context,
+            reasoning: thinking,
+            session_id,
+        };
+        let mut stream = match bridge.stream(request).await {
+            Ok(stream) => stream,
+            Err(e) => {
+                turn(node).message.set_stop_reason("error");
+                return Ok(StreamEnd::Error(e));
+            }
+        };
+
         let mut tick = tokio::time::interval(FLUSH_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut dirty = false;
+        let mut abort_deadline: Option<tokio::time::Instant> = None;
 
         loop {
+            let deadline = abort_deadline.unwrap_or_else(tokio::time::Instant::now);
             tokio::select! {
-                _ = cancel.cancelled() => {
-                    apply_snapshot(node, &acc, false);
+                _ = cancel.cancelled(), if abort_deadline.is_none() => {
+                    stream.abort();
+                    abort_deadline = Some(tokio::time::Instant::now() + ABORT_GRACE);
+                }
+                _ = tokio::time::sleep_until(deadline), if abort_deadline.is_some() => {
+                    turn(node).message.mark_aborted();
                     return Ok(StreamEnd::Aborted);
                 }
-                ev = rx.recv() => match ev {
-                    None => break,
-                    Some(Ok(ev)) => {
-                        acc.apply(ev);
+                ev = stream.events.recv() => match ev {
+                    Some(StreamEvent::Partial(message)) => {
+                        turn(node).message = message;
                         dirty = true;
                     }
-                    Some(Err(e)) => {
-                        apply_snapshot(node, &acc, false);
+                    Some(StreamEvent::Done(message)) => {
+                        turn(node).message = message;
+                        break;
+                    }
+                    Some(StreamEvent::Failed(e)) => {
+                        turn(node).message.set_stop_reason("error");
                         return Ok(StreamEnd::Error(e));
+                    }
+                    None => {
+                        turn(node).message.set_stop_reason("error");
+                        return Ok(StreamEnd::Error("pi bridge closed the stream".to_string()));
                     }
                 },
                 _ = tick.tick(), if dirty => {
-                    apply_snapshot(node, &acc, false);
                     store.update_turn(node).await?;
                     dirty = false;
                 }
             }
         }
 
-        if acc.finish.is_none() {
-            apply_snapshot(node, &acc, false);
-            return Ok(StreamEnd::Error(
-                "Stream ended before the response finished".to_string(),
-            ));
-        }
-
-        apply_snapshot(node, &acc, true);
-        Ok(StreamEnd::Finished(acc.finish))
+        let message = &turn(node).message;
+        Ok(match message.stop_reason() {
+            StopReason::Aborted => StreamEnd::Aborted,
+            StopReason::Error => StreamEnd::Error(
+                message
+                    .error_message()
+                    .unwrap_or("The provider stopped the response")
+                    .to_string(),
+            ),
+            stop => StreamEnd::Finished(stop),
+        })
     }
 
     async fn run_tool(
         &self,
         sandbox: &dyn Sandbox,
-        name: &str,
-        args: &serde_json::Value,
+        call: &Call,
         cancel: &CancellationToken,
     ) -> (ToolResult, ToolEnd) {
-        match name {
+        if let Some(error) = &call.error {
+            return (
+                ToolResult {
+                    content: error.clone(),
+                    is_error: true,
+                    duration_ms: None,
+                },
+                ToolEnd::Done,
+            );
+        }
+        match call.name.as_str() {
             bash::NAME => {
-                let out = bash::run(sandbox, args, cancel).await;
+                let out = bash::run(sandbox, &call.arguments, cancel).await;
                 (out.result, out.end)
             }
             other => (
@@ -329,7 +375,6 @@ fn finalize(node: &mut Node, status: NodeStatus, stop: StopReason, error: Option
     node.stop_reason = Some(stop);
     let t = turn(node);
     t.fill_missing_results();
-    t.stop_reason = Some(stop);
     if error.is_some() {
         t.error = error;
     }

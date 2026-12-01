@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use rai_ai::Registry;
+use rai_ai::Bridge;
 use rai_client::Connection;
 use rai_runtime::Runtime;
 use rai_tree::SandboxMode;
@@ -23,6 +23,7 @@ enum Config {
     Server {
         workspace: String,
         system_prompt: String,
+        pi_bridge: PathBuf,
     },
     Client {
         socket: PathBuf,
@@ -30,6 +31,12 @@ enum Config {
         mode: SandboxMode,
         model: Option<String>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UserConfig {
+    default_model: String,
 }
 
 fn main() {
@@ -54,7 +61,8 @@ async fn run() -> Result<(), String> {
         Config::Server {
             workspace,
             system_prompt,
-        } => serve(workspace, system_prompt).await,
+            pi_bridge,
+        } => serve(workspace, system_prompt, pi_bridge).await,
         Config::Client {
             socket,
             session,
@@ -64,18 +72,27 @@ async fn run() -> Result<(), String> {
     }
 }
 
-async fn serve(workspace: String, system_prompt: String) -> Result<(), String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
+async fn serve(workspace: String, system_prompt: String, pi_bridge: PathBuf) -> Result<(), String> {
     let raw = std::fs::read_to_string(USER_CONFIG_PATH)
         .map_err(|e| format!("Failed to read {USER_CONFIG_PATH}: {e}"))?;
-    let models = Registry::parse(&raw).map_err(|e| format!("Invalid rai config.json: {e}"))?;
+    let user: UserConfig =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid rai config.json: {e}"))?;
+
+    let bridge = Bridge::start(pi_bridge).await?;
+    bridge.model(&user.default_model).map_err(|_| {
+        format!(
+            "defaultModel '{}' is not an available pi model",
+            user.default_model
+        )
+    })?;
+
     let rt = Runtime::start(
         PathBuf::from(DB_PATH),
         PathBuf::from(SANDBOX_DIR),
         workspace,
         system_prompt,
-        models,
+        bridge,
+        user.default_model,
     )?;
 
     let socket = Path::new(SERVER_SOCKET);

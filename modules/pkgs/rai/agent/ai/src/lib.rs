@@ -1,9 +1,7 @@
-mod accumulator;
-mod openai;
-mod registry;
-mod sse;
+mod bridge;
+mod message;
 mod types;
 
-pub use accumulator::Accumulator;
-pub use registry::{Model, ModelConfig, Registry};
+pub use bridge::{Bridge, Stream, StreamEvent, StreamRequest};
+pub use message::*;
 pub use types::*;

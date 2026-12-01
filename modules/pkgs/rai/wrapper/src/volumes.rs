@@ -26,3 +26,9 @@ pub fn volume(
     };
     ["-v".to_string(), format!("{host}:{guest}:{access}:{kind}")]
 }
+
+pub fn pi_volume(rel: &str, access: VolAccess, kind: VolType) -> [String; 2] {
+    let home = std::env::home_dir().expect("Could not find home directory");
+    let rel = format!(".pi/agent/{rel}");
+    volume(home.join(&rel).display(), format!("~/{rel}"), access, kind)
+}

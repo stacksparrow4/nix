@@ -14,7 +14,7 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("database error: {e}")
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE nodes(

@@ -6,11 +6,11 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    Event, Hello, ModelInfo, Request, Response, SandboxInfo, SandboxState, Submitted,
+    DEFAULT_THINKING, Event, Hello, ModelInfo, Request, Response, SandboxInfo, SandboxState,
+    Submitted,
 };
 use rai_tree::{
-    AssistantBlock, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary,
-    SandboxMode,
+    Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
@@ -153,6 +153,7 @@ pub struct App {
     pub workspace: String,
     pub models: Vec<ModelInfo>,
     pub model: String,
+    pub thinking: String,
     pub model_filter: String,
     pub model_sel: usize,
     model_return: Mode,
@@ -201,6 +202,7 @@ impl App {
             workspace: String::new(),
             models: vec![],
             model,
+            thinking: DEFAULT_THINKING.to_string(),
             model_filter: String::new(),
             model_sel: 0,
             model_return: Mode::Insert,
@@ -280,6 +282,27 @@ impl App {
         self.info(format!("Sandbox: {label}"));
     }
 
+    pub fn effective_thinking(&self) -> String {
+        match self.current_model() {
+            Some(model) => model.clamp_thinking(&self.thinking),
+            None => self.thinking.clone(),
+        }
+    }
+
+    fn cycle_thinking(&mut self) {
+        let Some(model) = self.current_model() else {
+            self.error("No model selected");
+            return;
+        };
+        if !model.reasoning() {
+            self.info("Thinking: off (the model does not support thinking)");
+            return;
+        }
+        let next = model.next_thinking(&self.effective_thinking());
+        self.thinking = next.clone();
+        self.info(format!("Thinking: {next}"));
+    }
+
     fn sandbox_event(&mut self, info: SandboxInfo) {
         let state = info.state;
         let mode = info.mode;
@@ -321,18 +344,13 @@ impl App {
         if node.exchange_root_id != track.root {
             return;
         }
-        let started = turn.content.iter().any(|b| match b {
-            AssistantBlock::Text { text } => !text.is_empty(),
-            AssistantBlock::Thinking { thinking, .. } => !thinking.is_empty(),
-            AssistantBlock::ToolCall { .. } => true,
-        });
-        if started {
+        if turn.message.has_content() {
             track.first.entry(node.id.clone()).or_insert_with(Instant::now);
         }
         if node.status == NodeStatus::Streaming || track.done.contains(&node.id) {
             return;
         }
-        let (Some(first), Some(usage)) = (track.first.get(&node.id), &turn.usage) else {
+        let (Some(first), Some(usage)) = (track.first.get(&node.id), turn.message.usage()) else {
             return;
         };
         let ms = first.elapsed().as_millis() as u64;
@@ -901,6 +919,7 @@ impl App {
                 self.abort_viewed();
             }
             Action::CycleSandbox => self.cycle_sandbox(),
+            Action::CycleThinking => self.cycle_thinking(),
             Action::ToggleTools => {
                 self.expanded = !self.expanded;
                 self.redraw_chat();
@@ -1122,12 +1141,14 @@ impl App {
         let local = self.local.clone();
         let parent = self.cursor.clone();
         let model = self.model.clone();
+        let thinking = self.effective_thinking();
         tokio::spawn(async move {
             let request = Request::Submit {
                 parent,
                 text: unescape_command(&text).to_string(),
                 sandbox: sandbox.id,
                 model,
+                thinking,
             };
             let result = match conn.request(request).await {
                 Ok(Response::Submitted(submitted)) => Ok(submitted),

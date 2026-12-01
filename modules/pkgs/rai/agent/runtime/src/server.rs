@@ -180,8 +180,9 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             text,
             sandbox,
             model,
+            thinking,
         } => Ok(Response::Submitted(
-            rt.submit(conn, parent, text, sandbox, model).await?,
+            rt.submit(conn, parent, text, sandbox, model, thinking).await?,
         )),
         Request::Abort { generation } => {
             rt.abort(&generation)?;

@@ -1,23 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AssistantBlock {
-    Text {
-        text: String,
-    },
-    Thinking {
-        thinking: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<String>,
-    },
-    ToolCall {
-        id: String,
-        name: String,
-        arguments: Value,
-    },
-}
+pub const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const DEFAULT_THINKING: &str = "medium";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -50,30 +35,16 @@ impl StopReason {
             _ => return None,
         })
     }
-}
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Usage {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub total: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "role", rename_all = "snake_case")]
-pub enum Message {
-    User {
-        text: String,
-    },
-    Assistant {
-        content: Vec<AssistantBlock>,
-    },
-    ToolResult {
-        call_id: String,
-        content: String,
-        is_error: bool,
-    },
+    pub fn from_pi(s: &str) -> StopReason {
+        match s {
+            "stop" => StopReason::Stop,
+            "length" => StopReason::Length,
+            "toolUse" => StopReason::ToolUse,
+            "aborted" => StopReason::Aborted,
+            _ => StopReason::Error,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,47 +54,51 @@ pub struct Tool {
     pub parameters: Value,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Request {
-    pub system: String,
-    pub messages: Vec<Message>,
-    pub tools: Vec<Tool>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum StreamEvent {
-    TextDelta(String),
-    ThinkingDelta(String),
-    ToolCallDelta {
-        index: usize,
-        id: Option<String>,
-        name: Option<String>,
-        arguments: String,
-    },
-    Usage(Usage),
-    Finish(StopReason),
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelInfo {
     pub provider: String,
     pub api: String,
     pub model: String,
     pub context_window: u64,
+    pub thinking_levels: Vec<String>,
 }
 
 impl ModelInfo {
     pub fn key(&self) -> String {
         format!("{}/{}", self.provider, self.model)
     }
-}
 
-pub trait Provider: Send + Sync {
-    fn api(&self) -> &'static str;
-    fn stream(
-        &self,
-        model: &str,
-        req: &Request,
-    ) -> tokio::sync::mpsc::Receiver<Result<StreamEvent, String>>;
+    pub fn reasoning(&self) -> bool {
+        self.thinking_levels.iter().any(|l| l != "off")
+    }
+
+    pub fn clamp_thinking(&self, level: &str) -> String {
+        let supported = |l: &str| self.thinking_levels.iter().any(|s| s == l);
+        if supported(level) {
+            return level.to_string();
+        }
+        let fallback = || {
+            self.thinking_levels
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "off".to_string())
+        };
+        let Some(index) = THINKING_LEVELS.iter().position(|l| *l == level) else {
+            return fallback();
+        };
+        THINKING_LEVELS[index..]
+            .iter()
+            .chain(THINKING_LEVELS[..index].iter().rev())
+            .find(|l| supported(l))
+            .map(|l| l.to_string())
+            .unwrap_or_else(fallback)
+    }
+
+    pub fn next_thinking(&self, current: &str) -> String {
+        let levels = &self.thinking_levels;
+        match levels.iter().position(|l| l == current) {
+            Some(i) => levels[(i + 1) % levels.len()].clone(),
+            None => self.clamp_thinking(current),
+        }
+    }
 }

@@ -13,7 +13,6 @@ rai-client.workspace = true
 rai-runtime.workspace = true
 rai-tree.workspace = true
 rai-tui.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

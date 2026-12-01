@@ -1,4 +1,4 @@
-pub use rai_ai::ModelInfo;
+pub use rai_ai::{DEFAULT_THINKING, ModelInfo};
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -24,6 +24,7 @@ pub enum Request {
         text: String,
         sandbox: String,
         model: String,
+        thinking: String,
     },
     Abort { generation: String },
 }

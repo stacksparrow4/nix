@@ -3,9 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rai_tree::{
-    AssistantBlock, Body, Node, NodeId, NodeStatus, StopReason, TurnPayload, UserBash,
-};
+use rai_tree::{Block, Body, Node, NodeId, NodeStatus, StopReason, TurnPayload, UserBash};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -209,11 +207,11 @@ fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<Strin
     let inner = view.width.saturating_sub(2).max(1);
     let mut out = vec![];
     let mut need_spacer = true;
-    let blocks = &t.content;
+    let blocks = t.message.blocks();
     let mut i = 0;
     while i < blocks.len() {
         match &blocks[i] {
-            AssistantBlock::Text { text } => {
+            Block::Text(text) => {
                 i += 1;
                 let text = text.trim();
                 if text.is_empty() {
@@ -225,11 +223,13 @@ fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<Strin
                 }
                 out.extend(block(markdown::render(text, inner, fg(TEXT)), view.width, None));
             }
-            AssistantBlock::Thinking { .. } => {
+            Block::Thinking { .. } => {
                 let mut run = vec![];
-                while let Some(AssistantBlock::Thinking { thinking, .. }) = blocks.get(i) {
-                    if !thinking.trim().is_empty() {
-                        run.push(thinking.trim());
+                while let Some(Block::Thinking { text, redacted }) = blocks.get(i) {
+                    if !text.trim().is_empty() {
+                        run.push(text.trim());
+                    } else if *redacted {
+                        run.push("(redacted)");
                     }
                     i += 1;
                 }
@@ -247,10 +247,10 @@ fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<Strin
                 }
                 need_spacer = true;
             }
-            AssistantBlock::ToolCall { id, name, arguments } => {
+            Block::ToolCall(call) => {
                 i += 1;
                 out.push(Line::default());
-                out.extend(tool_box(node, t, id, name, arguments, view, started));
+                out.extend(tool_box(node, t, call.id, call.name, call.arguments, view, started));
             }
         }
     }

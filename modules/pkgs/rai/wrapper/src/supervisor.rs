@@ -21,7 +21,7 @@ use crate::{
     flags::Mode,
     prompt::system_prompt,
     sandbox, signals,
-    volumes::{VolAccess, VolType, volume},
+    volumes::{VolAccess, VolType, pi_volume, volume},
     workspace::Workspace,
 };
 
@@ -203,6 +203,8 @@ pub fn run() -> Result<(), String> {
     };
 
     let agent = env::var("SPRRW_RAI_AGENT").map_err(|_| "SPRRW_RAI_AGENT is not set")?;
+    let pi_bridge =
+        env::var("SPRRW_RAI_PI_BRIDGE").map_err(|_| "SPRRW_RAI_PI_BRIDGE is not set")?;
 
     let config_dir = tempdir().map_err(|e| format!("Failed to create config dir: {e}"))?;
     let config_path = config_dir.path().join("config.json");
@@ -210,6 +212,7 @@ pub fn run() -> Result<(), String> {
         "role": "server",
         "workspace": workspace.name,
         "system_prompt": system_prompt(workspace.cwd.is_some()),
+        "pi_bridge": pi_bridge,
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write server config: {e}"))?;
@@ -227,6 +230,9 @@ pub fn run() -> Result<(), String> {
         VolAccess::Ro,
         VolType::File,
     ))
+    .args(pi_volume("auth.json", VolAccess::Rw, VolType::File))
+    .args(pi_volume("models.json", VolAccess::Ro, VolType::File))
+    .args(pi_volume("models-store.json", VolAccess::Rw, VolType::File))
     .args(volume(
         workspace.db_dir().display(),
         "/rai/db",
