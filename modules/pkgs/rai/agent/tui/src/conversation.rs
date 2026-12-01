@@ -249,8 +249,9 @@ fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<Strin
             }
             Block::ToolCall(call) => {
                 i += 1;
+                let streaming = node.status == NodeStatus::Streaming && i == blocks.len();
                 out.push(Line::default());
-                out.extend(tool_box(node, t, call.id, call.name, call.arguments, view, started));
+                out.extend(tool_box(node, t, call.id, call.name, call.arguments, streaming, view, started));
             }
         }
     }
@@ -287,7 +288,7 @@ pub fn duration(ms: u64) -> String {
     format!("{}h {}m {s}s", m / 60, m % 60)
 }
 
-fn tool_title(name: &str, arguments: &Value) -> Vec<Span<'static>> {
+fn tool_title(name: &str, arguments: &Value, streaming: bool) -> Vec<Span<'static>> {
     let title = bold(TOOL_TITLE);
     if name == "bash"
         && let Some(command) = arguments.get("command").and_then(Value::as_str)
@@ -298,6 +299,9 @@ fn tool_title(name: &str, arguments: &Value) -> Vec<Span<'static>> {
         }
         return spans;
     }
+    if streaming {
+        return vec![];
+    }
     let args = match arguments {
         Value::String(raw) => raw.clone(),
         other => other.to_string(),
@@ -305,12 +309,14 @@ fn tool_title(name: &str, arguments: &Value) -> Vec<Span<'static>> {
     vec![Span::styled(sanitize(&format!("{name} {args}")), title)]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tool_box(
     node: &Node,
     t: &TurnPayload,
     id: &str,
     name: &str,
     arguments: &Value,
+    streaming: bool,
     view: View,
     started: &HashMap<String, Instant>,
 ) -> Vec<Line<'static>> {
@@ -321,7 +327,7 @@ fn tool_box(
         Some(_) => TOOL_SUCCESS_BG,
     };
     let inner = view.width.saturating_sub(2).max(1);
-    let mut rows: Vec<Line<'static>> = wrap_styled(&tool_title(name, arguments), inner);
+    let mut rows: Vec<Line<'static>> = wrap_styled(&tool_title(name, arguments, streaming), inner);
 
     if view.expanded {
         if let Some(r) = result {
