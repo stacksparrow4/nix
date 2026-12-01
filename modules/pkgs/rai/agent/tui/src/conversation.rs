@@ -299,6 +299,14 @@ fn tool_title(name: &str, arguments: &Value, streaming: bool) -> Vec<Span<'stati
         }
         return spans;
     }
+    if name == "web_search"
+        && let Some(query) = arguments.get("query").and_then(Value::as_str)
+    {
+        return vec![
+            Span::styled("web_search ", title),
+            Span::styled(format!("\"{}\"", sanitize(query)), fg(ACCENT)),
+        ];
+    }
     if streaming {
         return vec![];
     }

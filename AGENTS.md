@@ -2,8 +2,6 @@ This is a NixOS repo using flakes and the dendritic pattern. Flake parts modules
 
 Recursive greps may time out due to the existence of rust projects with large target directories, so be sure to exclude those.
 
-Do not build Nix derivations (unless explicitly asked). Instead, ask the user to build and test.
+Do not build Nix derivations (unless explicitly asked) as Nix build does not usually work in the sandbox. Instead, ask the user to build and test. You are allowed to build other things (eg Rust)
 
-The user knows how to git add and build. You do not need to tell them.
-
-You are allowed to rebuild _Cargo.nix using crate2nix, this is an exception to the no build rule.
+The user knows how to git add and build the flake. You do not need to tell them.
