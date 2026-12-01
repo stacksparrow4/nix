@@ -14,7 +14,7 @@ const price = (value) => {
 	return Number.isFinite(n) ? n * 1e6 : 0;
 };
 
-const PARTIAL_INTERVAL_MS = 50;
+const PARTIAL_INTERVAL_MS = 16;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SESSION_SWEEP_MS = 60 * 1000;
 

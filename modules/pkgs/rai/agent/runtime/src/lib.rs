@@ -514,4 +514,8 @@ impl TurnStore for LocalStore {
     async fn update_turn(&self, node: &Node) -> Result<(), String> {
         self.rt.update_node(node.clone()).await
     }
+
+    fn publish_turn(&self, node: &Node) {
+        let _ = self.rt.inner.events.send(Event::NodeUpdated(node.clone()));
+    }
 }

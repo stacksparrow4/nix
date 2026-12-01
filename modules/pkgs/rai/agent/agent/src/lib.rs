@@ -25,6 +25,7 @@ pub trait TurnStore: Send + Sync {
     async fn path(&self, leaf: &str) -> Result<Vec<Node>, String>;
     async fn insert_turn(&self, node: &Node) -> Result<(), String>;
     async fn update_turn(&self, node: &Node) -> Result<(), String>;
+    fn publish_turn(&self, node: &Node);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -329,6 +330,7 @@ impl Agent {
                 ev = stream.events.recv() => match ev {
                     Some(StreamEvent::Partial(message)) => {
                         turn(node).message = message;
+                        store.publish_turn(node);
                         dirty = true;
                     }
                     Some(StreamEvent::Done(message)) => {
