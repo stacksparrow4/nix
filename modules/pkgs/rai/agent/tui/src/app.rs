@@ -17,6 +17,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
+    commands::{self, Command},
     conversation::{Conversation, running_tool},
     editor::Editor,
     editor::ViMode,
@@ -58,6 +59,11 @@ pub enum Local {
         text: String,
         result: Result<Submitted, String>,
     },
+}
+
+pub struct CommandMenu {
+    pub matches: Vec<&'static Command>,
+    pub selected: usize,
 }
 
 #[derive(Clone, Default)]
@@ -142,6 +148,7 @@ pub struct App {
     pub follow: bool,
     pub conv: Conversation,
     pub editor: Editor,
+    command_sel: Option<(String, usize)>,
     pub tree_sel: Option<NodeId>,
     pub graph_off: (isize, isize),
     pub graph_msg: Option<(String, bool)>,
@@ -198,6 +205,7 @@ impl App {
             follow: false,
             conv: Conversation::default(),
             editor: Editor::default(),
+            command_sel: None,
             tree_sel: None,
             graph_off: (0, 0),
             graph_msg: None,
@@ -782,7 +790,12 @@ impl App {
             self.sync_mode();
             return;
         }
-        for out in self.keymap.feed(self.mode, ev) {
+        let mode = if self.command_menu().is_some() {
+            Mode::Commands
+        } else {
+            self.mode
+        };
+        for out in self.keymap.feed(mode, ev) {
             match out {
                 Out::Action(action) => self.act(action, ev),
                 Out::Key(key) => self.unbound(key),
@@ -792,7 +805,7 @@ impl App {
 
     fn unbound(&mut self, ev: KeyEvent) {
         match self.mode {
-            Mode::Insert => {
+            Mode::Insert | Mode::Commands => {
                 self.editor.insert_key(ev);
             }
             Mode::Normal | Mode::Visual => {
@@ -892,7 +905,7 @@ impl App {
         }
         self.last_ctrl_c = Some(now);
         match self.mode {
-            Mode::Insert | Mode::Normal | Mode::Visual => {
+            Mode::Insert | Mode::Commands | Mode::Normal | Mode::Visual => {
                 self.editor.clear();
                 self.set_mode(Mode::Insert);
             }
@@ -1190,6 +1203,13 @@ impl App {
             Action::EndpointPrev => self.move_endpoint(-1),
             Action::PickEndpoint => self.pick_endpoint(),
             Action::CancelEndpoints => self.close_endpoints(),
+            Action::CommandNext => self.move_command(1),
+            Action::CommandPrev => self.move_command(-1),
+            Action::CompleteCommand => self.complete_command(),
+            Action::RunCommand => {
+                self.complete_command();
+                self.submit();
+            }
             Action::SearchNext => {
                 if !self.hits.is_empty() {
                     self.hit_idx = (self.hit_idx + 1) % self.hits.len();
@@ -1283,6 +1303,44 @@ impl App {
         self.set_cursor(None, false);
         self.set_mode(Mode::Insert);
         self.info("New conversation");
+    }
+
+    fn command_query(&self) -> Option<String> {
+        if self.mode != Mode::Insert {
+            return None;
+        }
+        let query = self.editor.before_cursor().strip_prefix('/')?.to_string();
+        (!query.contains(char::is_whitespace)).then_some(query)
+    }
+
+    pub fn command_menu(&self) -> Option<CommandMenu> {
+        let query = self.command_query()?;
+        let matches = commands::matching(&query);
+        if matches.is_empty() {
+            return None;
+        }
+        let selected = match &self.command_sel {
+            Some((q, i)) if *q == query => (*i).min(matches.len() - 1),
+            _ => 0,
+        };
+        Some(CommandMenu { matches, selected })
+    }
+
+    fn move_command(&mut self, delta: isize) {
+        let (Some(query), Some(menu)) = (self.command_query(), self.command_menu()) else {
+            return;
+        };
+        let len = menu.matches.len() as isize;
+        let selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
+        self.command_sel = Some((query, selected));
+    }
+
+    fn complete_command(&mut self) {
+        let Some(menu) = self.command_menu() else {
+            return;
+        };
+        let name = menu.matches[menu.selected].name;
+        self.editor.replace_before_cursor(&format!("/{name} "));
     }
 
     fn command(&mut self, input: &str) {

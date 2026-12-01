@@ -240,6 +240,22 @@ impl Editor {
         self.cursor += n;
     }
 
+    pub fn before_cursor(&self) -> String {
+        self.text[..self.cursor].iter().collect()
+    }
+
+    pub fn replace_before_cursor(&mut self, s: &str) {
+        if !self.changing {
+            self.begin_change();
+        }
+        self.recording = None;
+        self.want_col = None;
+        let s = chars(s);
+        let n = s.len();
+        self.text.splice(..self.cursor, s);
+        self.cursor = n;
+    }
+
     pub fn enter_insert(&mut self) {
         self.keys.clear();
         self.mode = ViMode::Insert;

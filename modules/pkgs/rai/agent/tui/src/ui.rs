@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::App,
+    app::{App, CommandMenu},
     conversation::View,
     editor::ViMode,
     keymap::Mode,
@@ -21,6 +21,9 @@ const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 const FRAME_MS: u128 = 80;
 const TOP_PADDING: usize = 2;
 const PICKER_ROWS: usize = 10;
+const COMMAND_ROWS: usize = 5;
+const COMMAND_COLUMN: (usize, usize) = (12, 32);
+const COMMAND_GAP: usize = 2;
 
 const USD_TO_AUD: f64 = 1.44;
 
@@ -155,9 +158,61 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         None => "─".repeat(width),
     };
     lines.push(ansi(&Line::from(Span::styled(bottom, border)), width));
+    if let Some(menu) = app.command_menu() {
+        command_menu(&menu, width, &mut lines);
+    }
     lines.push(ansi(&footer(app, width), width));
 
     (lines, (editor_top + cursor.0, cursor.1))
+}
+
+fn command_menu(menu: &CommandMenu, w: usize, lines: &mut Vec<String>) {
+    let total = menu.matches.len();
+    let start = menu
+        .selected
+        .saturating_sub(COMMAND_ROWS / 2)
+        .min(total.saturating_sub(COMMAND_ROWS));
+    let column = menu
+        .matches
+        .iter()
+        .map(|c| width(c.name) + COMMAND_GAP)
+        .max()
+        .unwrap_or(0)
+        .clamp(COMMAND_COLUMN.0, COMMAND_COLUMN.1);
+    for (i, command) in menu.matches.iter().enumerate().skip(start).take(COMMAND_ROWS) {
+        let selected = i == menu.selected;
+        let arrow = if selected { "→ " } else { "  " };
+        let name = truncate(command.name, column - COMMAND_GAP);
+        let room = w.saturating_sub(width(arrow) + column + 2);
+        let description = if w > 40 && room > 10 {
+            format!(
+                "{}{}",
+                " ".repeat(column - width(&name)),
+                truncate(command.description, room)
+            )
+        } else {
+            String::new()
+        };
+        let spans = if selected {
+            vec![Span::styled(format!("{arrow}{name}{description}"), fg(ACCENT))]
+        } else {
+            vec![
+                Span::raw(arrow),
+                Span::styled(name, fg(TEXT)),
+                Span::styled(description, fg(MUTED)),
+            ]
+        };
+        lines.push(ansi(&Line::from(spans), w));
+    }
+    if total > COMMAND_ROWS {
+        lines.push(ansi(
+            &Line::from(Span::styled(
+                format!("  ({}/{total})", menu.selected + 1),
+                fg(MUTED),
+            )),
+            w,
+        ));
+    }
 }
 
 fn model_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) {

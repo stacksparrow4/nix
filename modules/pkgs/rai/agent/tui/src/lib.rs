@@ -1,4 +1,5 @@
 mod app;
+mod commands;
 mod conversation;
 mod editor;
 mod graph;

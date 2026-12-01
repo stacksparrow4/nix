@@ -3,6 +3,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Insert,
+    Commands,
     Normal,
     Visual,
     Graph,
@@ -46,15 +47,26 @@ pub enum Action {
     EndpointPrev,
     PickEndpoint,
     CancelEndpoints,
+    CommandNext,
+    CommandPrev,
+    CompleteCommand,
+    RunCommand,
 }
 
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Normal, Visual, Graph, Search, Models, Endpoints];
-const PROMPT: &[Mode] = &[Insert, Normal, Visual];
+const ALL: &[Mode] = &[Insert, Commands, Normal, Visual, Graph, Search, Models, Endpoints];
+const PROMPT: &[Mode] = &[Insert, Commands, Normal, Visual];
+const INSERT: &[Mode] = &[Insert, Commands];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
+    (&[Commands], "<Down>", CommandNext),
+    (&[Commands], "<C-n>", CommandNext),
+    (&[Commands], "<Up>", CommandPrev),
+    (&[Commands], "<C-p>", CommandPrev),
+    (&[Commands], "<Tab>", CompleteCommand),
+    (&[Commands], "<CR>", RunCommand),
     (ALL, "<C-c>", Abort),
     (PROMPT, "<C-d>", Exit),
     (PROMPT, "<C-o>", ToggleTools),
@@ -63,11 +75,11 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (PROMPT, "<C-b>", CycleSandbox),
     (PROMPT, "<BackTab>", CycleThinking),
     (PROMPT, "<C-l>", OpenModels),
-    (&[Insert], "<Esc>", ToNormal),
-    (&[Insert], "<CR>", Submit),
-    (&[Insert], "<A-CR>", NewLine),
-    (&[Insert], "<S-CR>", NewLine),
-    (&[Insert], "<C-j>", NewLine),
+    (INSERT, "<Esc>", ToNormal),
+    (INSERT, "<CR>", Submit),
+    (INSERT, "<A-CR>", NewLine),
+    (INSERT, "<S-CR>", NewLine),
+    (INSERT, "<C-j>", NewLine),
     (&[Normal], "<Esc>", Interrupt),
     (&[Normal], "  ", OpenGraph),
     (&[Normal], "<CR>", Submit),
