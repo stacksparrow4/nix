@@ -63,6 +63,7 @@
                     ]
                     ++ (with self'.packages; [
                       noita-ew
+                      rai
                     ]);
 
                   file.".background-image".source = ./bg.png;
