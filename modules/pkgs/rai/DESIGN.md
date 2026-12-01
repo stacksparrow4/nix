@@ -50,6 +50,7 @@ Pi-inspired Rust coding agent. Read before changing architecture.
 - Pi look: moonfly colours (`tui/src/theme.rs`), markdown via `pulldown-cmark`, code highlighting via `syntect` (`regex-fancy`, no oniguruma).
 - Inline, not alternate screen: chat goes to the terminal scrollback. `term::Screen` diffs the whole document (chat, spinner, editor, footer) and rewrites from the first changed line; if that line has scrolled off, it clears screen and scrollback and reprints. Branch switches and Ctrl-T/Ctrl-O rely on this.
 - The tree is a full-screen graph (radare2 `VV` style) on the alternate screen, opened with `<space><space>` in normal mode. Compact: one box per exchange. Detailed: one box per node.
+- The graph has a virtual workspace root (client-side, not stored) whose children are the top-level conversations; entering it starts a new conversation. Only the conversation on the selection (or cursor) path is expanded, others are collapsed to label + running marker. Each child list shows at most 5 siblings either side of the focused one, with `‹ N more` / `N more ›` stubs.
 - Shift-Tab cycles the sandbox. The footer shows the sandbox (with state) and the running generation count.
 - Status messages are chat notices, not stored in the tree, and dropped on redraw.
 - Tool durations are stored in `ToolResult.duration_ms` by the agent loop. Running tools show client-side elapsed time.

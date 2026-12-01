@@ -763,7 +763,7 @@ impl App {
         self.mode = mode;
     }
 
-    fn cursor_tree_item(&mut self) -> Option<NodeId> {
+    pub fn cursor_tree_item(&mut self) -> Option<NodeId> {
         let cursor = self.cursor.clone()?;
         if self.detailed {
             return Some(cursor);
@@ -859,9 +859,9 @@ impl App {
             }
             Action::GraphParent => {
                 if let Some(sel) = self.tree_sel.clone()
-                    && let Some(Some(parent)) = self.tree_parent(&sel)
+                    && let Some(parent) = self.tree_parent(&sel)
                 {
-                    self.tree_sel = Some(parent);
+                    self.tree_sel = parent;
                 }
             }
             Action::GraphChild => self.graph_child(),
@@ -929,6 +929,9 @@ impl App {
 
     fn tree_enter(&mut self) {
         let Some(sel) = self.tree_sel.clone() else {
+            self.set_cursor(None, false);
+            self.set_mode(Mode::Insert);
+            self.info("New conversation");
             return;
         };
 

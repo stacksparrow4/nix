@@ -20,9 +20,43 @@ const GAP: usize = 3;
 const EDGE_ROWS: usize = 3;
 const MAX_NODES: usize = 2000;
 const MAX_TOOLS: usize = 4;
+const WINDOW: usize = 5;
+
+#[derive(Clone, PartialEq, Eq)]
+enum GItem {
+    Root,
+    Node(NodeId),
+    More(usize, bool),
+}
+
+impl GItem {
+    fn of(sel: &Option<NodeId>) -> GItem {
+        match sel {
+            None => GItem::Root,
+            Some(id) => GItem::Node(id.clone()),
+        }
+    }
+}
+
+fn window(list: Vec<NodeId>, focus: &HashSet<NodeId>, newest: bool) -> Vec<GItem> {
+    let n = list.len();
+    let fallback = if newest { n.saturating_sub(1) } else { 0 };
+    let f = list.iter().position(|c| focus.contains(c)).unwrap_or(fallback);
+    let start = f.saturating_sub(WINDOW).min(n.saturating_sub(2 * WINDOW + 1));
+    let end = (start + 2 * WINDOW + 1).min(n);
+    let mut out = vec![];
+    if start > 0 {
+        out.push(GItem::More(start, true));
+    }
+    out.extend(list[start..end].iter().cloned().map(GItem::Node));
+    if end < n {
+        out.push(GItem::More(n - end, false));
+    }
+    out
+}
 
 struct GNode {
-    id: NodeId,
+    id: GItem,
     children: Vec<usize>,
     depth: usize,
     body: Vec<Line<'static>>,
@@ -241,41 +275,75 @@ impl App {
         Some(format!("after turn {pos}{tool}"))
     }
 
-    pub fn ensure_graph_sel(&mut self) -> Option<NodeId> {
-        if let Some(sel) = &self.tree_sel {
-            return Some(sel.clone());
-        }
-        let top = self.children_of(None)?;
-        let last = top.last()?.clone();
-        self.tree_sel = Some(last.clone());
-        Some(last)
+    fn root_body(&mut self, running: bool) -> Vec<Line<'static>> {
+        let mark = if running {
+            Span::styled("● ", fg(WARNING))
+        } else {
+            Span::styled("◇ ", fg(ACCENT))
+        };
+        let name = if self.workspace.is_empty() { "workspace".to_string() } else { self.workspace.clone() };
+        let info = match self.cache.children.get(&None).map(Vec::len) {
+            None => "loading…".to_string(),
+            Some(n) => format!("{n} conversation{}", if n == 1 { "" } else { "s" }),
+        };
+        vec![
+            Line::from(vec![mark, Span::styled(truncate(&name, INNER - 2), bold(TEXT))]),
+            Line::from(Span::styled(info, fg(MUTED))),
+        ]
     }
 
-    fn build(&mut self, root: NodeId, markers: &HashSet<NodeId>) -> Vec<GNode> {
+    fn collapsed_body(&self, s: &NodeSummary, running: bool) -> Vec<Line<'static>> {
+        let mark = if running {
+            status_span(NodeStatus::Streaming, None, NodeKind::Turn)
+        } else {
+            Span::styled("· ", fg(DIM))
+        };
+        label_rows(mark, &s.label, fg(TEXT), 2)
+    }
+
+    fn build(&mut self, focus: &HashSet<NodeId>, markers: &HashSet<NodeId>) -> Vec<GNode> {
         let mut nodes: Vec<GNode> = vec![];
-        let mut stack = vec![(root, None::<usize>, 0usize)];
-        while let Some((id, parent, depth)) = stack.pop() {
+        let mut stack = vec![(GItem::Root, None::<usize>, 0usize)];
+        while let Some((item, parent, depth)) = stack.pop() {
             if nodes.len() >= MAX_NODES {
                 break;
             }
-            let summary = self.cache.nodes.get(&id).cloned();
-            let marker = markers.contains(&id) && !summary.as_ref().is_some_and(|s| s.status.is_running());
-            let body = match &summary {
-                None => vec![Line::from(Span::styled("…", fg(MUTED)))],
-                Some(s) if self.detailed => self.detailed_body(s, marker),
-                Some(s) => self.compact_body(s, marker),
-            };
-            let edge = match (&summary, parent) {
-                (Some(s), Some(p)) => {
-                    let pid = nodes[p].id.clone();
-                    self.edge_label(s, &pid)
+            let (body, edge, children) = match &item {
+                GItem::Root => {
+                    let running = !self.gens.is_empty();
+                    let children = self.tree_children(None).map(|c| window(c, focus, true));
+                    (self.root_body(running), None, children)
                 }
-                _ => None,
+                GItem::More(n, left) => {
+                    let text = if *left { format!("‹ {n} more") } else { format!("{n} more ›") };
+                    (vec![Line::from(Span::styled(text, fg(MUTED)))], None, Some(vec![]))
+                }
+                GItem::Node(id) => {
+                    let summary = self.cache.nodes.get(id).cloned();
+                    let running = markers.contains(id);
+                    let collapsed = depth == 1 && !focus.contains(id);
+                    let marker = running && !summary.as_ref().is_some_and(|s| s.status.is_running());
+                    let body = match &summary {
+                        None => vec![Line::from(Span::styled("…", fg(MUTED)))],
+                        Some(s) if collapsed => self.collapsed_body(s, running),
+                        Some(s) if self.detailed => self.detailed_body(s, marker),
+                        Some(s) => self.compact_body(s, marker),
+                    };
+                    let edge = match (&summary, parent.map(|p| nodes[p].id.clone())) {
+                        (Some(s), Some(GItem::Node(pid))) => self.edge_label(s, &pid),
+                        _ => None,
+                    };
+                    let children = if collapsed {
+                        Some(vec![])
+                    } else {
+                        self.tree_children(Some(id)).map(|c| window(c, focus, false))
+                    };
+                    (body, edge, children)
+                }
             };
-            let children = self.tree_children(Some(&id));
             let idx = nodes.len();
             nodes.push(GNode {
-                id,
+                id: item,
                 children: vec![],
                 depth,
                 body,
@@ -300,19 +368,8 @@ impl App {
 
     pub fn graph_lines(&mut self, w: usize, h: usize) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
         let canvas_h = h.saturating_sub(1);
-        let mut out = match self.ensure_graph_sel() {
-            None => {
-                let msg = if self.cache.children.contains_key(&None) {
-                    "(empty — submit a prompt to start)"
-                } else {
-                    "loading…"
-                };
-                let mut lines = vec![Line::from(Span::styled(format!(" {msg}"), fg(MUTED)))];
-                lines.resize(canvas_h, Line::default());
-                lines
-            }
-            Some(sel) => self.graph_canvas(&sel, w, canvas_h),
-        };
+        let sel = self.tree_sel.clone();
+        let mut out = self.graph_canvas(&sel, w, canvas_h);
         out.truncate(canvas_h);
         out.resize(canvas_h, Line::default());
 
@@ -339,20 +396,13 @@ impl App {
         (out, cursor)
     }
 
-    fn graph_canvas(&mut self, sel: &NodeId, w: usize, h: usize) -> Vec<Line<'static>> {
-        let Some(ancestors) = self.ancestors(sel) else {
-            return vec![Line::from(Span::styled(" loading…", fg(MUTED)))];
-        };
-        let root = ancestors.first().cloned().unwrap_or_else(|| sel.clone());
-        let root = if self.detailed {
-            root
-        } else {
-            self.cache
-                .nodes
-                .get(&root)
-                .map(|s| s.exchange_root_id.clone())
-                .unwrap_or(root)
-        };
+    fn graph_canvas(&mut self, sel: &Option<NodeId>, w: usize, h: usize) -> Vec<Line<'static>> {
+        let mut focus: HashSet<NodeId> = HashSet::new();
+        if let Some(f) = sel.clone().or_else(|| self.cursor_tree_item()) {
+            focus.extend(self.ancestors(&f).unwrap_or_default());
+            focus.insert(f);
+        }
+        let sel = &GItem::of(sel);
 
         let markers = self.active_markers();
         let path: HashSet<NodeId> = match self.cursor.clone() {
@@ -364,7 +414,7 @@ impl App {
             None => HashSet::new(),
         };
 
-        let mut nodes = self.build(root, &markers);
+        let mut nodes = self.build(&focus, &markers);
         if nodes.is_empty() {
             return vec![];
         }
@@ -501,7 +551,11 @@ impl App {
             let is_sel = &n.id == sel;
             let style = if is_sel {
                 bold(ACCENT)
-            } else if path.contains(&n.id) {
+            } else if match &n.id {
+                GItem::Root => self.cursor.is_some(),
+                GItem::Node(id) => path.contains(id),
+                GItem::More(..) => false,
+            } {
                 fg(BORDER_ACCENT)
             } else {
                 fg(BORDER)
@@ -549,7 +603,7 @@ impl App {
         let next = children
             .iter()
             .find(|c| path.contains(*c) || self.cursor.as_ref() == Some(*c))
-            .or(children.first())
+            .or(if sel.is_none() { children.last() } else { children.first() })
             .cloned();
         if next.is_some() {
             self.tree_sel = next;
