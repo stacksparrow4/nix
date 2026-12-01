@@ -8,6 +8,7 @@ name = "rai-agent"
 path = "src/main.rs"
 
 [dependencies]
+rai-agent.workspace = true
 rai-ai.workspace = true
 rai-client.workspace = true
 rai-runtime.workspace = true

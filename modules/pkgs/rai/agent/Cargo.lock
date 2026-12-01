@@ -1190,6 +1190,7 @@ dependencies = [
 name = "rai-cli"
 version = "0.1.0"
 dependencies = [
+ "rai-agent",
  "rai-ai",
  "rai-client",
  "rai-runtime",

@@ -7,7 +7,7 @@ use std::{
 };
 
 use rai_protocol::{Event, SandboxInfo, SandboxState};
-use rai_sandbox::UnixSocketSandbox;
+use rai_sandbox::{NullSandbox, Sandbox, UnixSocketSandbox};
 use rai_tree::SandboxMode;
 use serde::Deserialize;
 use tokio::sync::broadcast;
@@ -16,6 +16,7 @@ use crate::ConnId;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const SOCKET_NAME: &str = "rai-tools.sock";
+const NO_SANDBOX_ID: &str = "none";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +50,7 @@ impl Slot {
 
 pub struct SandboxPool {
     dir: PathBuf,
+    sandboxed: bool,
     events: broadcast::Sender<Event>,
     shared: Mutex<HashMap<String, Slot>>,
     sessions: Mutex<HashMap<ConnId, Slot>>,
@@ -63,9 +65,14 @@ fn read_meta(path: &Path) -> Option<Meta> {
 }
 
 impl SandboxPool {
-    pub fn new(dir: PathBuf, events: broadcast::Sender<Event>) -> Arc<SandboxPool> {
+    pub fn new(
+        dir: PathBuf,
+        events: broadcast::Sender<Event>,
+        sandboxed: bool,
+    ) -> Arc<SandboxPool> {
         Arc::new(SandboxPool {
             dir,
+            sandboxed,
             events,
             shared: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
@@ -112,6 +119,9 @@ impl SandboxPool {
     }
 
     pub async fn run(self: Arc<Self>) {
+        if !self.sandboxed {
+            return;
+        }
         loop {
             self.poll_shared().await;
             self.poll_sessions().await;
@@ -192,6 +202,17 @@ impl SandboxPool {
     }
 
     pub async fn attach(&self, conn: ConnId, session: Option<String>) -> Result<Vec<SandboxInfo>, String> {
+        if !self.sandboxed {
+            if session.is_some() {
+                return Err("This workspace has no sandboxes".to_string());
+            }
+            return Ok(vec![SandboxInfo {
+                id: NO_SANDBOX_ID.to_string(),
+                mode: SandboxMode::None,
+                state: SandboxState::Ready,
+            }]);
+        }
+
         if let Some(id) = session {
             if !valid_id(&id) {
                 return Err("Invalid session".to_string());
@@ -250,7 +271,14 @@ impl SandboxPool {
         &self,
         conn: ConnId,
         id: &str,
-    ) -> Result<(Arc<UnixSocketSandbox>, SandboxMode), String> {
+    ) -> Result<(Arc<dyn Sandbox>, SandboxMode), String> {
+        if !self.sandboxed {
+            return match id {
+                NO_SANDBOX_ID => Ok((Arc::new(NullSandbox) as Arc<dyn Sandbox>, SandboxMode::None)),
+                _ => Err(format!("Unknown sandbox {id}")),
+            };
+        }
+
         let sessions = self.sessions.lock().unwrap();
         let shared = self.shared.lock().unwrap();
         let slot = match sessions.get(&conn).filter(|s| s.id == id) {
@@ -261,7 +289,9 @@ impl SandboxPool {
         };
 
         match &slot.live {
-            Some(sandbox) if !sandbox.closed().is_cancelled() => Ok((sandbox.clone(), slot.mode)),
+            Some(sandbox) if !sandbox.closed().is_cancelled() => {
+                Ok((sandbox.clone() as Arc<dyn Sandbox>, slot.mode))
+            }
             Some(_) if slot.mode == SandboxMode::Session => Err("Sandbox gone".to_string()),
             _ => Err("Sandbox starting".to_string()),
         }

@@ -3631,6 +3631,10 @@ rec {
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./cli; };
         dependencies = [
           {
+            name = "rai-agent";
+            packageId = "rai-agent";
+          }
+          {
             name = "rai-ai";
             packageId = "rai-ai";
           }

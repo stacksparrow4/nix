@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     flags::Mode,
     sandbox, signals,
-    workspace::Workspace,
+    workspace::{Profile, Workspace},
 };
 
 pub const SUBCOMMAND: &str = "__sandbox";
@@ -114,6 +114,7 @@ pub fn run() -> Result<(), String> {
         name: plan.workspace,
         dir: plan.dir,
         cwd: None,
+        profile: Profile::Standard,
     };
 
     let mut child = match sandbox::spawn(&workspace, &plan.id, Mode::Session) {

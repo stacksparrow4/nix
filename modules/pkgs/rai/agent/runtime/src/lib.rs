@@ -10,10 +10,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, TurnStore, bash};
+use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash};
 use rai_ai::{Bridge, EndpointRow, ModelInfo, Pin, routable};
 use rai_protocol::{CostChange, Event, SandboxInfo, Submitted};
-use rai_sandbox::UnixSocketSandbox;
+use rai_sandbox::Sandbox;
 use rai_tree::{
     Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserBash,
     UserPayload, new_id, now_ms,
@@ -65,6 +65,7 @@ impl Runtime {
         sandbox_dir: PathBuf,
         workspace: String,
         system_prompt: String,
+        tools: Tools,
         bridge: Bridge,
         default_model: String,
         pins_path: PathBuf,
@@ -77,7 +78,7 @@ impl Runtime {
 
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let (writer, _thread) = Writer::spawn(store, events.clone());
-        let sandboxes = SandboxPool::new(sandbox_dir, events.clone());
+        let sandboxes = SandboxPool::new(sandbox_dir, events.clone(), tools.bash);
         tokio::spawn(sandboxes.clone().run());
 
         Ok(Runtime {
@@ -86,6 +87,7 @@ impl Runtime {
                 system_prompt,
                 agent: Agent {
                     max_turns: MAX_TURNS,
+                    tools,
                 },
                 bridge,
                 default_model,
@@ -381,7 +383,7 @@ impl Runtime {
     async fn run_bash(
         &self,
         mut user: Node,
-        sandbox: &UnixSocketSandbox,
+        sandbox: &dyn Sandbox,
         cancel: &CancellationToken,
     ) -> Outcome {
         let Some(command) = user.user_bash().map(|b| b.command.clone()) else {
@@ -410,14 +412,14 @@ impl Runtime {
         self,
         mut generation: Generation,
         user: Node,
-        sandbox: Arc<UnixSocketSandbox>,
+        sandbox: Arc<dyn Sandbox>,
         model: ModelInfo,
         thinking: String,
         pin: Option<String>,
         cancel: CancellationToken,
     ) {
         let outcome = if user.user_bash().is_some() {
-            self.run_bash(user, &sandbox, &cancel).await
+            self.run_bash(user, sandbox.as_ref(), &cancel).await
         } else {
             let store = LocalStore {
                 rt: self.clone(),

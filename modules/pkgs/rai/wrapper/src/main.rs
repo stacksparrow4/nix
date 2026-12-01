@@ -35,6 +35,14 @@ pub struct Args {
     #[arg(short, long, conflicts_with = "ro_cwd")]
     git: bool,
 
+    /// Search mode - a separate workspace that only provides web search
+    #[arg(short, long, conflicts_with_all = ["cwd", "ro_cwd", "git", "bare"])]
+    search: bool,
+
+    /// Bare mode - a separate workspace that provides no tools
+    #[arg(short, long, conflicts_with_all = ["cwd", "ro_cwd", "git"])]
+    bare: bool,
+
     /// Start with this model, as <provider>/<id>
     #[arg(short, long)]
     model: Option<String>,
@@ -64,6 +72,6 @@ fn run() -> Result<(), String> {
     }
 
     let flags = Flags::from_args(&args);
-    let workspace = Workspace::resolve(flags.share_cwd())?;
+    let workspace = Workspace::resolve(flags.share_cwd(), flags.profile)?;
     client::launch(&workspace, &flags)
 }

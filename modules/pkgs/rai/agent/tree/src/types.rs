@@ -428,6 +428,7 @@ pub enum SandboxMode {
     Rw,
     RwGit,
     Session,
+    None,
 }
 
 impl SandboxMode {
@@ -437,6 +438,7 @@ impl SandboxMode {
             SandboxMode::Rw => "rw",
             SandboxMode::RwGit => "rw_git",
             SandboxMode::Session => "session",
+            SandboxMode::None => "none",
         }
     }
 
@@ -446,6 +448,7 @@ impl SandboxMode {
             "rw" => SandboxMode::Rw,
             "rw_git" => SandboxMode::RwGit,
             "session" => SandboxMode::Session,
+            "none" => SandboxMode::None,
             _ => return None,
         })
     }
@@ -456,6 +459,7 @@ impl SandboxMode {
             SandboxMode::Rw => "rw",
             SandboxMode::RwGit => "rw+git",
             SandboxMode::Session => "session",
+            SandboxMode::None => "no sandbox",
         }
     }
 }

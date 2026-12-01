@@ -1,6 +1,7 @@
 use std::{sync::OnceLock, time::Instant};
 
 use rai_protocol::{EndpointRow, SandboxState};
+use rai_tree::SandboxMode;
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -382,21 +383,27 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     let left = parts.join(" ");
 
     let sandbox = match app.selected_sandbox() {
-        Some(s) => match s.state {
+        Some(s) if s.mode == SandboxMode::None => None,
+        Some(s) => Some(match s.state {
             SandboxState::Ready => s.mode.label().to_string(),
             SandboxState::Starting => format!("{} (starting)", s.mode.label()),
             SandboxState::Gone => format!("{} (gone)", s.mode.label()),
-        },
-        None => "no sandbox".to_string(),
+        }),
+        None => Some("no sandbox".to_string()),
     };
     let model = match app.pin_label() {
         Some(pin) => format!("({pin}) {}", app.model),
         None => app.model.clone(),
     };
-    let right = match app.current_model() {
-        Some(m) if m.reasoning() => format!("{sandbox} · {model} · {}", app.effective_thinking()),
-        _ => format!("{sandbox} · {model}"),
-    };
+    let thinking = app
+        .current_model()
+        .filter(|m| m.reasoning())
+        .map(|_| app.effective_thinking());
+    let right = [sandbox, Some(model), thinking]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<String>>()
+        .join(" · ");
 
     let lw = width(&left);
     let rw = width(&right);

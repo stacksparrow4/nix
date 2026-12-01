@@ -1,8 +1,21 @@
-pub fn system_prompt(cwd: bool) -> String {
+use crate::workspace::Profile;
+
+pub fn system_prompt(profile: Profile, cwd: bool) -> String {
+    if profile == Profile::Bare {
+        return String::from("You are a technical assistant.");
+    }
+
     let date = format!(
         "Current date: {}",
         chrono::Local::now().format("%A, %B %-d, %Y")
     );
+
+    if profile == Profile::Search {
+        return format!(
+            "You are a technical research assistant that searches the web to \
+            provide information.\n\n{date}"
+        );
+    }
 
     let guidelines = guidelines(cwd)
         .into_iter()
@@ -24,6 +37,7 @@ fn guidelines(cwd: bool) -> Vec<&'static str> {
         "You are in an Alpine container with a read-only /nix volume \
         mounted in. Use apk to install packages.",
         "Never use `find` on the root directory for performance reasons.",
+        "Perform web searches when you are unsure of current information",
     ];
 
     if cwd {

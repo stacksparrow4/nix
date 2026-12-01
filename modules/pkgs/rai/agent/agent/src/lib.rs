@@ -1,10 +1,14 @@
 pub mod bash;
+pub mod web_search;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use rai_ai::{
-    AssistantMessage, Bridge, ModelInfo, StopReason, StreamEvent, StreamRequest,
+    AssistantMessage, Bridge, ModelInfo, StopReason, StreamEvent, StreamRequest, Tool,
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -39,8 +43,28 @@ pub enum ToolEnd {
     SandboxGone,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Tools {
+    pub bash: bool,
+    pub web_search: Option<PathBuf>,
+}
+
+impl Tools {
+    fn definitions(&self) -> Vec<Tool> {
+        let mut tools = vec![];
+        if self.bash {
+            tools.push(bash::tool());
+        }
+        if self.web_search.is_some() {
+            tools.push(web_search::tool());
+        }
+        tools
+    }
+}
+
 pub struct Agent {
     pub max_turns: usize,
+    pub tools: Tools,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +179,7 @@ impl Agent {
             let context = json!({
                 "systemPrompt": system_prompt,
                 "messages": build_messages(&path),
-                "tools": [bash::tool()],
+                "tools": self.tools.definitions(),
             });
 
             let mut node = Node {
@@ -356,12 +380,13 @@ impl Agent {
                 ToolEnd::Done,
             );
         }
-        match call.name.as_str() {
-            bash::NAME => {
+        match (call.name.as_str(), &self.tools.web_search) {
+            (bash::NAME, _) if self.tools.bash => {
                 let out = bash::run(sandbox, &call.arguments, cancel).await;
                 (out.result, out.end)
             }
-            other => (
+            (web_search::NAME, Some(bx)) => web_search::run(bx, &call.arguments, cancel).await,
+            (other, _) => (
                 ToolResult {
                     content: format!("Unknown tool: {other}"),
                     is_error: true,

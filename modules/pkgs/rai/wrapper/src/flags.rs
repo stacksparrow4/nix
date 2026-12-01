@@ -1,4 +1,4 @@
-use crate::Args;
+use crate::{Args, workspace::Profile};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -6,6 +6,7 @@ pub enum Mode {
     Rw,
     RwGit,
     Session,
+    None,
 }
 
 impl Mode {
@@ -17,6 +18,7 @@ impl Mode {
             Mode::Rw => "rw",
             Mode::RwGit => "rw_git",
             Mode::Session => "session",
+            Mode::None => "none",
         }
     }
 
@@ -26,6 +28,7 @@ impl Mode {
             Mode::Rw => "rw",
             Mode::RwGit => "rw-git",
             Mode::Session => unreachable!("session sandboxes have random ids"),
+            Mode::None => unreachable!("no sandbox has no id"),
         }
     }
 
@@ -34,20 +37,31 @@ impl Mode {
             Mode::Ro => &["--ro-cwd"],
             Mode::Rw => &["--cwd", "--ro-git"],
             Mode::RwGit => &["--cwd"],
-            Mode::Session => &[],
+            Mode::Session | Mode::None => &[],
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct Flags {
+    pub profile: Profile,
     pub mode: Mode,
     pub model: Option<String>,
 }
 
 impl Flags {
     pub fn from_args(args: &Args) -> Flags {
-        let mode = if args.git {
+        let profile = if args.search {
+            Profile::Search
+        } else if args.bare {
+            Profile::Bare
+        } else {
+            Profile::Standard
+        };
+
+        let mode = if !profile.sandboxed() {
+            Mode::None
+        } else if args.git {
             Mode::RwGit
         } else if args.cwd {
             Mode::Rw
@@ -58,12 +72,13 @@ impl Flags {
         };
 
         Flags {
+            profile,
             mode,
             model: args.model.clone(),
         }
     }
 
     pub fn share_cwd(&self) -> bool {
-        self.mode != Mode::Session
+        !matches!(self.mode, Mode::Session | Mode::None)
     }
 }

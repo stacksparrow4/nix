@@ -291,6 +291,10 @@ impl App {
             self.error("No sandboxes available");
             return;
         }
+        if self.sandboxes.iter().all(|s| s.mode == SandboxMode::None) {
+            self.error("This workspace has no sandboxes");
+            return;
+        }
         let pos = self
             .sandbox
             .as_ref()

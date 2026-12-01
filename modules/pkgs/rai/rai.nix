@@ -35,6 +35,7 @@
               export SPRRW_RAI_AGENT=${agent}/bin/rai-agent
               export SPRRW_RAI_TOOLS=${tools}/bin/rai-tools
               export SPRRW_RAI_PI_BRIDGE=${piBridge}/bin/rai-pi-bridge
+              export SPRRW_RAI_BX=${self'.packages.bx}/bin/bx
               export PATH="${lib.makeBinPath [ self'.packages.box ]}:$PATH"
 
               exec ${wrapper}/bin/rai "$@"

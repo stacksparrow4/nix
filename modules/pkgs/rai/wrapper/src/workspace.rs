@@ -3,31 +3,55 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    Standard,
+    Search,
+    Bare,
+}
+
+impl Profile {
+    pub fn sandboxed(self) -> bool {
+        self == Profile::Standard
+    }
+
+    pub fn web_search(self) -> bool {
+        self != Profile::Bare
+    }
+}
 
 pub struct Workspace {
     pub name: String,
     pub dir: PathBuf,
     pub cwd: Option<PathBuf>,
+    pub profile: Profile,
 }
 
 impl Workspace {
-    pub fn resolve(share_cwd: bool) -> Result<Workspace, String> {
+    pub fn resolve(share_cwd: bool, profile: Profile) -> Result<Workspace, String> {
         let root = state_root()?.join("workspaces");
 
-        let (name, cwd) = if share_cwd {
-            let cwd = env::current_dir()
-                .and_then(|p| p.canonicalize())
-                .map_err(|e| format!("Failed to resolve the current directory: {e}"))?;
-            (cwd_workspace_name(&cwd), Some(cwd))
-        } else {
-            ("general".to_string(), None)
+        let (name, cwd) = match profile {
+            Profile::Search => ("search".to_string(), None),
+            Profile::Bare => ("bare".to_string(), None),
+            Profile::Standard if share_cwd => {
+                let cwd = env::current_dir()
+                    .and_then(|p| p.canonicalize())
+                    .map_err(|e| format!("Failed to resolve the current directory: {e}"))?;
+                (cwd_workspace_name(&cwd), Some(cwd))
+            }
+            Profile::Standard => ("general".to_string(), None),
         };
 
         let workspace = Workspace {
             dir: root.join(&name),
             name,
             cwd,
+            profile,
         };
 
         workspace.ensure_dirs()?;

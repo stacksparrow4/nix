@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use rai_agent::Tools;
 use rai_ai::Bridge;
 use rai_client::Connection;
 use rai_runtime::Runtime;
@@ -25,6 +26,8 @@ enum Config {
         workspace: String,
         system_prompt: String,
         pi_bridge: PathBuf,
+        bash: bool,
+        web_search: Option<PathBuf>,
     },
     Client {
         socket: PathBuf,
@@ -63,7 +66,9 @@ async fn run() -> Result<(), String> {
             workspace,
             system_prompt,
             pi_bridge,
-        } => serve(workspace, system_prompt, pi_bridge).await,
+            bash,
+            web_search,
+        } => serve(workspace, system_prompt, Tools { bash, web_search }, pi_bridge).await,
         Config::Client {
             socket,
             session,
@@ -73,7 +78,12 @@ async fn run() -> Result<(), String> {
     }
 }
 
-async fn serve(workspace: String, system_prompt: String, pi_bridge: PathBuf) -> Result<(), String> {
+async fn serve(
+    workspace: String,
+    system_prompt: String,
+    tools: Tools,
+    pi_bridge: PathBuf,
+) -> Result<(), String> {
     let raw = std::fs::read_to_string(USER_CONFIG_PATH)
         .map_err(|e| format!("Failed to read {USER_CONFIG_PATH}: {e}"))?;
     let user: UserConfig =
@@ -92,6 +102,7 @@ async fn serve(workspace: String, system_prompt: String, pi_bridge: PathBuf) -> 
         PathBuf::from(SANDBOX_DIR),
         workspace,
         system_prompt,
+        tools,
         bridge,
         user.default_model,
         PathBuf::from(PINS_PATH),

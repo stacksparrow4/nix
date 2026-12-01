@@ -23,13 +23,12 @@ const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 const START_ATTEMPTS: usize = 3;
 
 pub fn launch(workspace: &Workspace, flags: &Flags) -> Result<(), String> {
-    let mut session = match workspace.cwd {
-        Some(_) => None,
-        None => {
-            let id = session::new_id()?;
-            let child = session::spawn(workspace, &id)?;
-            Some((id, child))
-        }
+    let mut session = if workspace.cwd.is_none() && workspace.profile.sandboxed() {
+        let id = session::new_id()?;
+        let child = session::spawn(workspace, &id)?;
+        Some((id, child))
+    } else {
+        None
     };
 
     let launch_lock = lock::open(&workspace.launch_lock())?;

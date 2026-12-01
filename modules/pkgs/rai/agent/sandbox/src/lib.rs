@@ -205,6 +205,17 @@ impl Sandbox for UnixSocketSandbox {
     }
 }
 
+pub const NO_SANDBOX: &str = "This workspace has no sandbox";
+
+pub struct NullSandbox;
+
+#[async_trait]
+impl Sandbox for NullSandbox {
+    async fn exec(&self, _req: ExecRequest, _cancel: CancellationToken) -> ExecOutput {
+        TailBuffer::default().finish(ExecStatus::Error(NO_SANDBOX.to_string()))
+    }
+}
+
 pub struct StubSandbox {
     pub respond: Box<dyn Fn(&ExecRequest) -> (String, i32) + Send + Sync>,
 }

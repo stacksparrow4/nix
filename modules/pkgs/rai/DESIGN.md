@@ -12,10 +12,12 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - OpenRouter provider pins are global state, not workspace state: `$XDG_STATE_HOME/rai/openrouter-pins.json`, mounted read-write into the server box only at `/rai/pins.json`. The wrapper creates the file; the server owns it. Every workspace's server shares the file, so concurrent writes are last-writer-wins.
 - Providers, models and credentials come only from pi: `~/.pi/agent/auth.json` (rw, OAuth refresh), `models.json` (ro) and `models-store.json` (rw), mounted into the server box only, at the same paths as the pi harness. They are never in env, argv or `/rai/config.json`. Clients only ever see `ModelInfo` (provider, api, id, context window, thinking levels).
 - The client box has no network and no tool sockets. Tools never cross the client↔server protocol.
+- `web_search` runs `bx` in the server box, not a tool sandbox. `~/.config/brave-search` (the Brave key) is mounted read-only into the server box only, and only for workspaces with `web_search`.
 - A TUI may use the shared sandboxes and its own session only. Beyond that check the server trusts client requests. Prefer simple, readable code over defensive code.
 
 ## Invariants
-- Workspace key = shared cwd path only (or `general`). No flag may change it; all cwd launches share one DB and one set of sandboxes.
+- Workspace key = shared cwd path only (or `general`, `search`, `bare`). No flag other than `--search`/`--bare` may change it; all cwd launches share one DB and one set of sandboxes.
+- Tools are per workspace and fixed by its profile: standard workspaces (cwd and `general`) get `bash` and `web_search`, `search` gets `web_search` only, `bare` gets none. `search` and `bare` have no sandboxes; their only sandbox is the `none` pseudo-sandbox, whose commands fail.
 - Launch flags only pick the starting mode and model. They are a soft default, not a limit.
 - Sandbox mode, model and thinking level are per-TUI state, sent with every `Submit`. Generations fix their model and thinking level for their whole run.
 - Models are referred to as `<provider>/<id>`; provider names cannot contain `/`, ids can.
@@ -49,7 +51,7 @@ Pi-style sessions, compaction, branch summaries, labels, extensions, server→cl
 ## Todo
 - Steering and follow-up messages like pi: submitting on a branch with a running generation queues a steer (delivered after the current tool calls) or a follow-up (delivered when the generation finishes) instead of being blocked.
 - `AGENTS.md` loading (when, and whether to store it).
-- Flags: `--vm --remote --local --agents --notes --bare --search --system --allow-testing`, with their prompt variants.
+- Flags: `--vm --remote --local --agents --notes --system --allow-testing`, with their prompt variants.
 - Client options: initial prompt, headless/RPC client.
 - Cost display, thinking level colours for the editor border.
-- Port pi extensions: ask-mode, goal, brave-search, notify, subagent, btw, footer, cache-warming.
+- Port pi extensions: ask-mode, goal, notify, subagent, btw, footer, cache-warming.
