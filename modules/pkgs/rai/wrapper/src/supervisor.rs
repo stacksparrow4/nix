@@ -19,6 +19,7 @@ use crate::{
     client::hold_connection,
     config,
     flags::Mode,
+    project_config::{self, RaiConfig},
     prompt::system_prompt,
     sandbox, signals,
     volumes::{VolAccess, VolType, home_volume, pi_volume, volume},
@@ -41,6 +42,7 @@ struct SupervisorPlan {
     cwd: Option<PathBuf>,
     profile: Profile,
     user_config: PathBuf,
+    models: Option<Vec<String>>,
 }
 
 struct Shared {
@@ -106,8 +108,19 @@ impl Shared {
     }
 }
 
-pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, String> {
+pub fn spawn(
+    workspace: &Workspace,
+    server_lock: File,
+    project: Option<&RaiConfig>,
+) -> Result<UnixStream, String> {
     let user_config = config::path()?;
+    let models = project
+        .and_then(|c| c.models_list.as_ref())
+        .map(|list| list.to_vec());
+
+    let snapshot = workspace.project_config_snapshot();
+    fs::write(&snapshot, project_config::snapshot(project))
+        .map_err(|e| format!("Failed to write {}: {e}", snapshot.display()))?;
 
     let socket = workspace.socket();
     let _ = fs::remove_file(&socket);
@@ -118,6 +131,7 @@ pub fn spawn(workspace: &Workspace, server_lock: File) -> Result<UnixStream, Str
         cwd: workspace.cwd.clone(),
         profile: workspace.profile,
         user_config,
+        models,
     })
     .expect("Failed to serialize supervisor plan");
 
@@ -223,6 +237,7 @@ pub fn run() -> Result<(), String> {
         "pi_bridge": pi_bridge,
         "bash": workspace.profile.sandboxed(),
         "web_search": bx,
+        "models": plan.models,
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write server config: {e}"))?;

@@ -104,6 +104,10 @@ impl Workspace {
         self.dir.join("server.lock")
     }
 
+    pub fn project_config_snapshot(&self) -> PathBuf {
+        self.dir.join("project-config.json")
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.dir.join("server.log")
     }

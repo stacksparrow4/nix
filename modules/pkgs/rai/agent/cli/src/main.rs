@@ -28,6 +28,7 @@ enum Config {
         pi_bridge: PathBuf,
         bash: bool,
         web_search: Option<PathBuf>,
+        models: Option<Vec<String>>,
     },
     Client {
         socket: PathBuf,
@@ -68,7 +69,17 @@ async fn run() -> Result<(), String> {
             pi_bridge,
             bash,
             web_search,
-        } => serve(workspace, system_prompt, Tools { bash, web_search }, pi_bridge).await,
+            models,
+        } => {
+            serve(
+                workspace,
+                system_prompt,
+                Tools { bash, web_search },
+                pi_bridge,
+                models,
+            )
+            .await
+        }
         Config::Client {
             socket,
             session,
@@ -83,6 +94,7 @@ async fn serve(
     system_prompt: String,
     tools: Tools,
     pi_bridge: PathBuf,
+    allowed: Option<Vec<String>>,
 ) -> Result<(), String> {
     let raw = std::fs::read_to_string(USER_CONFIG_PATH)
         .map_err(|e| format!("Failed to read {USER_CONFIG_PATH}: {e}"))?;
@@ -97,6 +109,19 @@ async fn serve(
         )
     })?;
 
+    if let Some(allowed) = &allowed
+        && let Some(missing) = allowed.iter().find(|m| bridge.model(m).is_err())
+    {
+        return Err(format!(
+            "models-list entry '{missing}' is not an available pi model"
+        ));
+    }
+
+    let default_model = match &allowed {
+        Some(allowed) if !allowed.contains(&user.default_model) => allowed[0].clone(),
+        _ => user.default_model,
+    };
+
     let rt = Runtime::start(
         PathBuf::from(DB_PATH),
         PathBuf::from(SANDBOX_DIR),
@@ -104,7 +129,8 @@ async fn serve(
         system_prompt,
         tools,
         bridge,
-        user.default_model,
+        default_model,
+        allowed,
         PathBuf::from(PINS_PATH),
     )?;
 

@@ -1,4 +1,10 @@
-use crate::{Args, workspace::Profile};
+use std::env;
+
+use crate::{
+    Args,
+    project_config::{self, RaiConfig},
+    workspace::Profile,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -47,10 +53,11 @@ pub struct Flags {
     pub profile: Profile,
     pub mode: Mode,
     pub model: Option<String>,
+    pub project: Option<RaiConfig>,
 }
 
 impl Flags {
-    pub fn from_args(args: &Args) -> Flags {
+    pub fn from_args(args: &Args) -> Result<Flags, String> {
         let profile = if args.search {
             Profile::Search
         } else if args.bare {
@@ -59,9 +66,19 @@ impl Flags {
             Profile::Standard
         };
 
+        let share_cwd = profile.sandboxed() && (args.cwd || args.ro_cwd || args.git);
+        let project = if share_cwd {
+            let cwd = env::current_dir()
+                .map_err(|e| format!("Failed to resolve the current directory: {e}"))?;
+            project_config::find(&cwd)?
+        } else {
+            None
+        };
+        let config_git = project.as_ref().is_some_and(|(_, c)| c.git);
+
         let mode = if !profile.sandboxed() {
             Mode::None
-        } else if args.git {
+        } else if args.git || (args.cwd && config_git) {
             Mode::RwGit
         } else if args.cwd {
             Mode::Rw
@@ -71,11 +88,22 @@ impl Flags {
             Mode::Session
         };
 
-        Flags {
+        if let (Some(model), Some((path, config))) = (&args.model, &project)
+            && let Some(allowed) = &config.models_list
+            && !allowed.contains(model)
+        {
+            return Err(format!(
+                "Model '{model}' is not in \"models-list\" of {}",
+                path.display()
+            ));
+        }
+
+        Ok(Flags {
             profile,
             mode,
             model: args.model.clone(),
-        }
+            project: project.map(|(_, config)| config),
+        })
     }
 
     pub fn share_cwd(&self) -> bool {

@@ -7,6 +7,7 @@ mod client;
 mod config;
 mod flags;
 mod lock;
+mod project_config;
 mod prompt;
 mod sandbox;
 mod session;
@@ -71,7 +72,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let flags = Flags::from_args(&args);
+    let flags = Flags::from_args(&args)?;
     let workspace = Workspace::resolve(flags.share_cwd(), flags.profile)?;
     client::launch(&workspace, &flags)
 }

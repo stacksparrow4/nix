@@ -45,6 +45,7 @@ struct Inner {
     agent: Agent,
     bridge: Bridge,
     default_model: String,
+    allowed: Option<Vec<String>>,
     writer: Writer,
     readers: Arc<ReadPool>,
     events: broadcast::Sender<Event>,
@@ -68,6 +69,7 @@ impl Runtime {
         tools: Tools,
         bridge: Bridge,
         default_model: String,
+        allowed: Option<Vec<String>>,
         pins_path: PathBuf,
     ) -> Result<Runtime, String> {
         let store = Store::open(&db_path)?;
@@ -91,6 +93,7 @@ impl Runtime {
                 },
                 bridge,
                 default_model,
+                allowed,
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
                 events,
@@ -107,7 +110,16 @@ impl Runtime {
     }
 
     pub fn models(&self) -> Vec<ModelInfo> {
-        self.inner.bridge.models()
+        let mut models = self.inner.bridge.models();
+        models.retain(|m| self.allowed(&m.key()));
+        models
+    }
+
+    fn allowed(&self, key: &str) -> bool {
+        self.inner
+            .allowed
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|m| m == key))
     }
 
     pub fn default_model(&self) -> &str {
@@ -268,6 +280,9 @@ impl Runtime {
         model: String,
         thinking: String,
     ) -> Result<Submitted, String> {
+        if !self.allowed(&model) {
+            return Err(format!("Model '{model}' is not in this project's models-list"));
+        }
         let model = self.inner.bridge.model(&model)?;
         let thinking = model.clamp_thinking(&thinking);
         let key = model.key();
