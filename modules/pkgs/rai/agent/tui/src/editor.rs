@@ -85,6 +85,8 @@ pub struct Editor {
     anchor: usize,
 }
 
+const TAB_WIDTH: usize = 4;
+
 fn cat(parts: &[&[char]]) -> Vec<char> {
     parts.concat()
 }
@@ -1118,7 +1120,8 @@ impl Editor {
                 if o == self.cursor {
                     cursor = (rows.len(), row_width);
                 }
-                let w = c.width().unwrap_or(0);
+                let (shown, n) = if c == '\t' { (' ', TAB_WIDTH) } else { (c, 1) };
+                let w = shown.width().unwrap_or(0) * n;
                 if row_width + w > width {
                     flush(&mut row, &mut rows);
                     row_width = 0;
@@ -1126,7 +1129,9 @@ impl Editor {
                         cursor = (rows.len(), 0);
                     }
                 }
-                push(&mut row, c, selected(o));
+                for _ in 0..n {
+                    push(&mut row, shown, selected(o));
+                }
                 row_width += w;
             }
             if offset + line.len() == self.cursor {

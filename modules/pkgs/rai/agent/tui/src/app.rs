@@ -894,6 +894,27 @@ impl App {
         }
     }
 
+    pub fn on_paste(&mut self, text: String) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let line = || text.replace('\n', " ");
+        match self.mode {
+            Mode::Insert | Mode::Commands | Mode::Completions => {
+                self.path_menu = None;
+                self.editor.insert(&text);
+            }
+            Mode::Search => self.search_input.push_str(&line()),
+            Mode::Models => {
+                self.model_filter.push_str(&line());
+                self.model_sel = 0;
+            }
+            Mode::Endpoints => {
+                self.endpoint_filter.push_str(&line());
+                self.endpoint_sel = 0;
+            }
+            Mode::Normal | Mode::Visual | Mode::Graph => {}
+        }
+    }
+
     fn unbound(&mut self, ev: KeyEvent) {
         match self.mode {
             Mode::Insert | Mode::Commands | Mode::Completions => {

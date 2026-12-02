@@ -22,7 +22,7 @@ use rai_protocol::Hello;
 use rai_tree::SandboxMode;
 use ratatui::crossterm::{
     cursor::SetCursorStyle,
-    event::{Event as TermEvent, EventStream, KeyEventKind},
+    event::{DisableBracketedPaste, EnableBracketedPaste, Event as TermEvent, EventStream, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement},
 };
@@ -44,6 +44,7 @@ fn restore() {
         let _ = out.write_all(b"\x1b[?1049l");
     }
     let _ = out.write_all(term::keys_off().as_bytes());
+    let _ = execute!(out, DisableBracketedPaste);
     let _ = out.write_all(b"\x1b[?25h\x1b[?2026l");
     let _ = execute!(out, SetCursorStyle::DefaultUserShape);
     let _ = disable_raw_mode();
@@ -75,6 +76,7 @@ pub async fn run(
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
     term::KITTY.store(kitty, std::sync::atomic::Ordering::SeqCst);
     let _ = std::io::stdout().write_all(term::keys_on().as_bytes());
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
@@ -129,6 +131,7 @@ pub async fn run(
         tokio::select! {
             ev = events.next() => match ev {
                 Some(Ok(TermEvent::Key(key))) if key.kind != KeyEventKind::Release => app.on_key(key),
+                Some(Ok(TermEvent::Paste(text))) => app.on_paste(text),
                 Some(Ok(TermEvent::Resize(w, h))) => screen.resize(w, h),
                 Some(Ok(_)) => {}
                 Some(Err(e)) => {
