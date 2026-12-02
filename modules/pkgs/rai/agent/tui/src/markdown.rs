@@ -275,33 +275,37 @@ impl Renderer {
         };
         self.emit(rule("┌", "┬", "┐"));
         for (ri, row) in rows.iter().enumerate() {
-            let mut spans = vec![Span::styled("│ ", border)];
-            for (ci, w) in widths.iter().enumerate() {
-                let mut used = 0;
-                if let Some(cell) = row.get(ci) {
-                    for s in cell {
-                        let mut text = String::new();
-                        for c in s.content.chars() {
-                            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
-                            if used + cw > *w {
-                                break;
-                            }
-                            used += cw;
-                            text.push(c);
+            let cells: Vec<Vec<Line<'static>>> = widths
+                .iter()
+                .enumerate()
+                .map(|(ci, w)| {
+                    let cell = row.get(ci).map(Vec::as_slice).unwrap_or(&[]);
+                    let mut lines = wrap_styled(cell, *w);
+                    if ri == 0 {
+                        for span in lines.iter_mut().flat_map(|l| l.spans.iter_mut()) {
+                            span.style = span.style.add_modifier(Modifier::BOLD);
                         }
-                        let style = if ri == 0 {
-                            s.style.add_modifier(Modifier::BOLD)
-                        } else {
-                            s.style
-                        };
-                        spans.push(Span::styled(text, style));
                     }
+                    lines
+                })
+                .collect();
+            let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+            for li in 0..height {
+                let mut spans = vec![Span::styled("│ ", border)];
+                for (ci, w) in widths.iter().enumerate() {
+                    let line = cells[ci].get(li);
+                    let used: usize = line
+                        .map(|l| l.spans.iter().map(|s| width(&s.content)).sum())
+                        .unwrap_or(0);
+                    if let Some(line) = line {
+                        spans.extend(line.spans.iter().cloned());
+                    }
+                    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+                    spans.push(Span::styled(if ci + 1 == cols { " │" } else { " │ " }, border));
                 }
-                spans.push(Span::raw(" ".repeat(w - used)));
-                spans.push(Span::styled(if ci + 1 == cols { " │" } else { " │ " }, border));
+                self.emit(spans);
             }
-            self.emit(spans);
-            if ri == 0 && rows.len() > 1 {
+            if ri + 1 < rows.len() {
                 self.emit(rule("├", "┼", "┤"));
             }
         }
