@@ -12,7 +12,7 @@ use std::{
 
 use async_trait::async_trait;
 use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash};
-use rai_ai::{Bridge, EndpointRow, ModelInfo, Pin, routable};
+use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, routable};
 use rai_protocol::{Completion, CostChange, Event, QueueKind, Queued, SandboxInfo, Submitted};
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -55,6 +55,7 @@ struct Launch {
     model: ModelInfo,
     thinking: String,
     pin: Option<String>,
+    daybreak: Option<Daybreak>,
 }
 
 struct Inner {
@@ -320,12 +321,14 @@ impl Runtime {
         sandbox_id: String,
         model: String,
         thinking: String,
+        daybreak: Option<Daybreak>,
     ) -> Result<Submitted, String> {
         if !self.allowed(&model) {
             return Err(format!("Model '{model}' is not in this project's models-list"));
         }
         let model = self.inner.bridge.model(&model)?;
         let thinking = model.clamp_thinking(&thinking);
+        let daybreak = daybreak.filter(|_| model.supports_daybreak());
         let key = model.key();
         let pin = self.inner.pins.lock().unwrap().get(&key).map(|p| p.tag.clone());
         if routable(&model) && pin.is_none() {
@@ -348,6 +351,7 @@ impl Runtime {
             model,
             thinking,
             pin,
+            daybreak,
         };
         let (user, generation, cancel) = self
             .start_generation(parent, text, None, &launch, VecDeque::new())
@@ -580,6 +584,7 @@ impl Runtime {
                             thinking: &launch.thinking,
                             system_prompt: &self.inner.system_prompt,
                             pin: launch.pin.as_deref(),
+                            daybreak: launch.daybreak,
                             cancel: &cancel,
                             steer_pending: &steer_pending,
                         },

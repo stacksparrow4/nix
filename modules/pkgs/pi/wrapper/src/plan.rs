@@ -6,6 +6,7 @@ use std::{
 use crate::{
     Args,
     config::{self, PiConfig},
+    daybreak::{self, Daybreak},
     models::{self, ModelName},
     notes::NotesName,
     remote::RemoteTemplate,
@@ -22,6 +23,7 @@ const DEFAULT_EXTENSIONS: &[&str] = &[
     "openrouter.ts",
     "vi-mode.ts",
     "btw.ts",
+    daybreak::EXTENSION,
 ];
 const REQUIRED_EXTENSIONS: &[&str] = &["pi-remote.ts"];
 const DEFAULT_TOOLS: &[&str] = &["read", "write", "edit", "bash", "complete_goal"];
@@ -54,6 +56,7 @@ pub struct Plan {
     pub agents_md: Option<PathBuf>,
     pub notes: Option<PathBuf>,
     pub default_goal: Option<String>,
+    pub daybreak: Option<Daybreak>,
     pub volumes: Vec<String>,
     pub extra_sandbox_args: Vec<String>,
     pub pi_args: Vec<String>,
@@ -109,6 +112,16 @@ impl Plan {
 
         let extensions = resolve_extensions(trim_list(args.extensions), !args.no_extensions);
 
+        let daybreak = args
+            .daybreak
+            .or_else(|| pi_config.as_ref().and_then(|(_, c)| c.daybreak));
+        if daybreak.is_some() && !extensions.iter().any(|e| e == daybreak::EXTENSION) {
+            return Err(format!(
+                "Daybreak is enabled by --daybreak or pi-config.json, but the {} extension is not loaded",
+                daybreak::EXTENSION
+            ));
+        }
+
         let extra_sandbox_args = match args.additional_sandbox_args {
             Some(a) => shlex::split(&a)
                 .ok_or_else(|| "Invalid value for --additional-sandbox-args".to_string())?,
@@ -132,6 +145,7 @@ impl Plan {
             agents_md,
             notes,
             default_goal,
+            daybreak,
             volumes: args.volume,
             extra_sandbox_args,
             pi_args: args.args,

@@ -17,7 +17,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-use crate::{AssistantMessage, EndpointRow, ModelInfo};
+use crate::{AssistantMessage, Daybreak, EndpointRow, ModelInfo};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -34,6 +34,7 @@ pub struct StreamRequest<'a> {
     pub session_id: &'a str,
     /// OpenRouter endpoint tag this request is pinned to, if any.
     pub pin: Option<&'a str>,
+    pub daybreak: Option<Daybreak>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +153,7 @@ impl Bridge {
             "reasoning": request.reasoning,
             "sessionId": request.session_id,
             "pin": request.pin,
+            "daybreak": request.daybreak,
         })
         .to_string();
         if process.input.send(line).is_err() {

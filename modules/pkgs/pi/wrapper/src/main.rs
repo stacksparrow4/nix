@@ -6,6 +6,7 @@ use crate::session::Session;
 
 mod backend;
 mod config;
+mod daybreak;
 mod local_net;
 mod models;
 mod notes;
@@ -106,6 +107,17 @@ struct Args {
     /// Mount the named notes store at /notes (~/.pi/notes/<NAME>)
     #[arg(short, long, value_name = "NAME")]
     notes: Option<notes::NotesName>,
+
+    /// Start with Daybreak on for OpenAI models (blue unless --daybreak=red)
+    #[arg(
+        long,
+        value_enum,
+        value_name = "PROGRAM",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "blue"
+    )]
+    daybreak: Option<daybreak::Daybreak>,
 
     /// Positional arguments passed directly to Pi
     args: Vec<String>,

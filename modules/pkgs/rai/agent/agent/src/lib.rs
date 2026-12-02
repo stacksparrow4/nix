@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use rai_ai::{
-    AssistantMessage, Bridge, ModelInfo, StopReason, StreamEvent, StreamRequest, Tool,
+    AssistantMessage, Bridge, Daybreak, ModelInfo, StopReason, StreamEvent, StreamRequest, Tool,
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -78,6 +78,7 @@ pub struct RunContext<'a> {
     pub thinking: &'a str,
     pub system_prompt: &'a str,
     pub pin: Option<&'a str>,
+    pub daybreak: Option<Daybreak>,
     pub cancel: &'a CancellationToken,
     pub steer_pending: &'a (dyn Fn() -> bool + Sync),
 }
@@ -298,6 +299,7 @@ impl Agent {
             model,
             thinking,
             pin,
+            daybreak,
             cancel,
             ..
         } = *ctx;
@@ -309,6 +311,7 @@ impl Agent {
             reasoning: thinking,
             session_id,
             pin,
+            daybreak,
         };
         let mut stream = match bridge.stream(request).await {
             Ok(stream) => stream,

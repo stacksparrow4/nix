@@ -2,6 +2,7 @@ use std::env;
 
 use crate::{
     Args,
+    daybreak::Daybreak,
     project_config::{self, RaiConfig},
     workspace::Profile,
 };
@@ -53,6 +54,7 @@ pub struct Flags {
     pub profile: Profile,
     pub mode: Mode,
     pub model: Option<String>,
+    pub daybreak: Option<Daybreak>,
     pub project: Option<RaiConfig>,
 }
 
@@ -98,10 +100,15 @@ impl Flags {
             ));
         }
 
+        let daybreak = args
+            .daybreak
+            .or_else(|| project.as_ref().and_then(|(_, c)| c.daybreak));
+
         Ok(Flags {
             profile,
             mode,
             model: args.model.clone(),
+            daybreak,
             project: project.map(|(_, config)| config),
         })
     }

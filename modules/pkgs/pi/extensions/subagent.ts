@@ -355,6 +355,10 @@ export default function (pi: ExtensionAPI) {
 	let lastCtx: any;
 	let promptFile: string | undefined;
 	let subagentModel: string | undefined;
+	let daybreak: "blue" | "red" | null | undefined;
+	pi.events.on("daybreak:state", (data: any) => {
+		daybreak = data?.program === "blue" || data?.program === "red" ? data.program : null;
+	});
 	// The currently attached (/sa-attach) overlay, if any. Only one at a time.
 	let attached: { sa: LiveSubagent; overlay: SubagentOverlay } | undefined;
 
@@ -629,6 +633,7 @@ export default function (pi: ExtensionAPI) {
 
 		const tools = ["bash", "read", "write", "edit"];
 		const extensions = [path.join(EXT_DIR, "pi-remote.ts")];
+		if (daybreak !== undefined) extensions.push(path.join(EXT_DIR, "daybreak.ts"));
 
 		const args: string[] = ["--mode", "json", "-p", "--no-session", "--approve"];
 		if (model) args.push("--model", model);
@@ -646,6 +651,7 @@ export default function (pi: ExtensionAPI) {
 		delete env.PI_NOTIFY_SOCKET;
 		delete env.PI_SUBAGENT_CONTROL;
 		delete env.PI_SUBAGENT_SOCKET;
+		if (daybreak !== undefined) env.PI_DAYBREAK = daybreak ?? "off";
 
 		const invocation = getPiInvocation(buildSubagentArgs(sa.task));
 		return spawn(invocation.command, invocation.args, {

@@ -1,5 +1,5 @@
 pub use rai_ai::{
-    DEFAULT_THINKING, EndpointRow, ModelInfo, OPENROUTER, Pin, ROUTING_API, routable,
+    DEFAULT_THINKING, Daybreak, EndpointRow, ModelInfo, OPENROUTER, Pin, ROUTING_API, routable,
 };
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -27,6 +27,7 @@ pub enum Request {
         sandbox: String,
         model: String,
         thinking: String,
+        daybreak: Option<Daybreak>,
     },
     Abort { generation: String },
     Queue {

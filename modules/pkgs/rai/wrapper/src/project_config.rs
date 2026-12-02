@@ -7,6 +7,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::daybreak::Daybreak;
+
 pub const CONFIG_FILE: &str = "rai-config.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -15,6 +17,7 @@ pub struct RaiConfig {
     #[serde(default)]
     pub git: bool,
     pub models_list: Option<ModelsList>,
+    pub daybreak: Option<Daybreak>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

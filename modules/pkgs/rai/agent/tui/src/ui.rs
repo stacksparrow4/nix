@@ -553,7 +553,7 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .current_model()
         .filter(|m| m.reasoning())
         .map(|_| app.effective_thinking());
-    let right = [sandbox, Some(model), thinking]
+    let right = [app.daybreak_label(), sandbox, Some(model), thinking]
         .into_iter()
         .flatten()
         .collect::<Vec<String>>()

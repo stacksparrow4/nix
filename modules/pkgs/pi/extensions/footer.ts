@@ -378,6 +378,12 @@ export default function (pi: ExtensionAPI) {
     refresh();
   });
 
+  let daybreakLabel: string | undefined;
+  pi.events.on("daybreak:state", (data: any) => {
+    daybreakLabel = typeof data?.label === "string" ? data.label : undefined;
+    refresh();
+  });
+
   // Background usage snapshots, one per provider, seeded from the shared
   // on-disk cache so a last-known value shows even while a fetch is rate-limited.
   interface UsageState {
@@ -518,6 +524,7 @@ export default function (pi: ExtensionAPI) {
               const suffix = goalState.handover ? " (handover)" : goalState.lastLap ? " (last lap)" : "";
               goalLabel = theme.fg("accent", `goal${suffix}`) + " ";
             }
+            const labels = (daybreakLabel ? theme.fg("accent", daybreakLabel) + " " : "") + goalLabel;
 
             const cacheHit = latestCacheHitRate(c);
             if (cacheHit !== undefined) parts.push(theme.fg("dim", `CH${cacheHit.toFixed(1)}%`));
@@ -563,11 +570,11 @@ export default function (pi: ExtensionAPI) {
               const label =
                 cost === undefined ? `(${routedProvider})` : `(${routedProvider} ${formatCost(cost)})`;
               const withProvider = `${label} ${right}`;
-              if (visibleWidth(left) + 2 + visibleWidth(goalLabel) + visibleWidth(withProvider) <= width) {
+              if (visibleWidth(left) + 2 + visibleWidth(labels) + visibleWidth(withProvider) <= width) {
                 right = withProvider;
               }
             }
-            right = goalLabel + theme.fg("dim", right);
+            right = labels + theme.fg("dim", right);
 
             const leftW = visibleWidth(left);
             const rightW = visibleWidth(right);

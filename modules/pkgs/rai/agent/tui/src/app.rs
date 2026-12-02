@@ -6,7 +6,7 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    Completion, CostChange, DEFAULT_THINKING, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
+    Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
     Pin, QueueKind, Queued, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
 };
 use rai_tree::{
@@ -184,6 +184,8 @@ pub struct App {
     pub models: Vec<ModelInfo>,
     pub model: String,
     pub thinking: String,
+    pub daybreak: Option<Daybreak>,
+    last_daybreak: Daybreak,
     pub model_filter: String,
     pub model_sel: usize,
     model_return: Mode,
@@ -205,6 +207,7 @@ impl App {
         session: Option<String>,
         default_mode: SandboxMode,
         model: String,
+        daybreak: Option<Daybreak>,
     ) -> App {
         App {
             conn,
@@ -244,6 +247,8 @@ impl App {
             models: vec![],
             model,
             thinking: DEFAULT_THINKING.to_string(),
+            daybreak,
+            last_daybreak: daybreak.unwrap_or(Daybreak::Blue),
             model_filter: String::new(),
             model_sel: 0,
             model_return: Mode::Insert,
@@ -381,6 +386,54 @@ impl App {
         let next = model.next_thinking(&self.effective_thinking());
         self.thinking = next.clone();
         self.info(format!("Thinking: {next}"));
+    }
+
+    pub fn daybreak_label(&self) -> Option<String> {
+        let program = self.daybreak?.as_str();
+        let sent = self.current_model().is_some_and(ModelInfo::supports_daybreak);
+        Some(if sent {
+            format!("daybreak:{program}")
+        } else {
+            format!("daybreak:{program} (n/a)")
+        })
+    }
+
+    fn set_daybreak(&mut self, args: &[&str]) {
+        let next = match args {
+            [] => match self.daybreak {
+                Some(_) => None,
+                None => Some(self.last_daybreak),
+            },
+            ["off"] => None,
+            [program] => match Daybreak::parse(program) {
+                Some(program) => Some(program),
+                None => {
+                    self.error(format!(
+                        "Unknown Daybreak option '{program}'; use blue, red or off"
+                    ));
+                    return;
+                }
+            },
+            _ => {
+                self.error("/daybreak takes at most one argument: blue, red or off");
+                return;
+            }
+        };
+        if let Some(program) = next {
+            self.last_daybreak = program;
+        }
+        self.daybreak = next;
+        match (next, self.current_model()) {
+            (None, _) => self.info("Daybreak off"),
+            (Some(program), Some(model)) if model.supports_daybreak() => {
+                self.info(format!("Daybreak {}", program.as_str()))
+            }
+            (Some(program), _) => self.info(format!(
+                "Daybreak {} (not sent for {})",
+                program.as_str(),
+                self.model
+            )),
+        }
     }
 
     fn sandbox_event(&mut self, info: SandboxInfo) {
@@ -1597,6 +1650,7 @@ impl App {
             "new" => self.error("/new takes no arguments"),
             "or-model" if args.is_empty() => self.open_endpoints(),
             "or-model" => self.error("/or-model takes no arguments"),
+            "daybreak" => self.set_daybreak(&args),
             _ => self.error(format!("Unknown command: /{name}")),
         }
     }
@@ -1652,6 +1706,7 @@ impl App {
         let parent = self.cursor.clone();
         let model = self.model.clone();
         let thinking = self.effective_thinking();
+        let daybreak = self.daybreak;
         tokio::spawn(async move {
             let request = Request::Submit {
                 parent,
@@ -1659,6 +1714,7 @@ impl App {
                 sandbox: sandbox.id,
                 model,
                 thinking,
+                daybreak,
             };
             let result = match conn.request(request).await {
                 Ok(Response::Submitted(submitted)) => Ok(submitted),

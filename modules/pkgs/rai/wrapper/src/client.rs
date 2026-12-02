@@ -117,6 +117,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<String>) -> 
         "session": session,
         "mode": flags.mode.as_str(),
         "model": flags.model,
+        "daybreak": flags.daybreak,
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write client config: {e}"))?;

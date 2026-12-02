@@ -6,7 +6,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{models::ModelsList, notes::NotesName};
+use crate::{daybreak::Daybreak, models::ModelsList, notes::NotesName};
 
 pub const CONFIG_FILE: &str = "pi-config.json";
 
@@ -22,6 +22,7 @@ pub struct PiConfig {
     pub models_list: Option<ModelsList>,
     pub notes: Option<NotesName>,
     pub default_goal: Option<String>,
+    pub daybreak: Option<Daybreak>,
 }
 
 fn invalid(path: &Path, msg: impl Display) -> String {

@@ -12,6 +12,10 @@ pub const COMMANDS: &[Command] = &[
         name: "or-model",
         description: "Pin an OpenRouter provider for the current model",
     },
+    Command {
+        name: "daybreak",
+        description: "Toggle Daybreak, or set it with blue, red or off",
+    },
 ];
 
 pub fn matching(query: &str) -> Vec<&'static Command> {

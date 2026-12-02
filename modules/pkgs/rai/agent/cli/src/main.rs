@@ -5,7 +5,7 @@ use std::{
 };
 
 use rai_agent::Tools;
-use rai_ai::Bridge;
+use rai_ai::{Bridge, Daybreak};
 use rai_client::Connection;
 use rai_runtime::Runtime;
 use rai_tree::SandboxMode;
@@ -35,6 +35,7 @@ enum Config {
         session: Option<String>,
         mode: SandboxMode,
         model: Option<String>,
+        daybreak: Option<Daybreak>,
     },
 }
 
@@ -85,7 +86,8 @@ async fn run() -> Result<(), String> {
             session,
             mode,
             model,
-        } => client(&socket, session, mode, model).await,
+            daybreak,
+        } => client(&socket, session, mode, model, daybreak).await,
     }
 }
 
@@ -151,11 +153,12 @@ async fn client(
     session: Option<String>,
     mode: SandboxMode,
     model: Option<String>,
+    daybreak: Option<Daybreak>,
 ) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
     let model = model.unwrap_or_else(|| hello.default_model.clone());
     if !hello.models.iter().any(|m| m.key() == model) {
         return Err(format!("Unknown model '{model}'"));
     }
-    rai_tui::run(conn, hello, incoming, session, mode, model).await
+    rai_tui::run(conn, hello, incoming, session, mode, model, daybreak).await
 }

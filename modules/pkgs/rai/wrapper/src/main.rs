@@ -5,6 +5,7 @@ use crate::{flags::Flags, workspace::Workspace};
 
 mod client;
 mod config;
+mod daybreak;
 mod flags;
 mod lock;
 mod project_config;
@@ -47,6 +48,17 @@ pub struct Args {
     /// Start with this model, as <provider>/<id>
     #[arg(short, long)]
     model: Option<String>,
+
+    /// Start with Daybreak on for OpenAI models (blue unless --daybreak=red)
+    #[arg(
+        long,
+        value_enum,
+        value_name = "PROGRAM",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "blue"
+    )]
+    daybreak: Option<daybreak::Daybreak>,
 }
 
 fn main() {

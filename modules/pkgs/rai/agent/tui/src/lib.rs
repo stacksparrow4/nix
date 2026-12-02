@@ -18,7 +18,7 @@ use std::{io::Write, sync::Arc, time::Duration};
 use base64::prelude::*;
 use futures::StreamExt;
 use rai_client::{Connection, Incoming};
-use rai_protocol::Hello;
+use rai_protocol::{Daybreak, Hello};
 use rai_tree::SandboxMode;
 use ratatui::crossterm::{
     cursor::SetCursorStyle,
@@ -69,6 +69,7 @@ pub async fn run(
     session: Option<String>,
     mode: SandboxMode,
     model: String,
+    daybreak: Option<Daybreak>,
 ) -> Result<(), String> {
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
@@ -90,7 +91,7 @@ pub async fn run(
         }
     };
 
-    let mut app = App::new(conn, local_tx, session, mode, model);
+    let mut app = App::new(conn, local_tx, session, mode, model, daybreak);
     app.on_hello(hello);
     let mut events = EventStream::new();
     let mut exit_error: Option<String> = None;

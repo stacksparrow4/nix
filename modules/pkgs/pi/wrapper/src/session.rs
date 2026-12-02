@@ -115,6 +115,10 @@ impl Session {
             args.extend(volumes::env("PI_DEFAULT_GOAL", goal));
         }
 
+        if let Some(daybreak) = plan.daybreak {
+            args.extend(volumes::env("PI_DAYBREAK", daybreak));
+        }
+
         if plan.brave_search {
             args.extend(home_volume(
                 ".config/brave-search",

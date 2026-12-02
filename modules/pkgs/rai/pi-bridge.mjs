@@ -14,6 +14,16 @@ const price = (value) => {
 	return Number.isFinite(n) ? n * 1e6 : 0;
 };
 
+const DAYBREAK_PROGRAMS = new Set(["blue", "red"]);
+const DAYBREAK_MODELS = [
+	["openai-codex", "openai-codex-responses"],
+	["openai", "openai-responses"],
+];
+const DAYBREAK_HINT = "If this account is not enrolled in Daybreak, run /daybreak off.";
+
+const supportsDaybreak = (model) =>
+	DAYBREAK_MODELS.some(([provider, api]) => model.provider === provider && model.api === api);
+
 const PARTIAL_INTERVAL_MS = 16;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SESSION_SWEEP_MS = 60 * 1000;
@@ -166,10 +176,14 @@ async function listEndpoints({ id, model: key }) {
 	}
 }
 
-async function stream({ id, model: key, context, reasoning, sessionId, pin }) {
+async function stream({ id, model: key, context, reasoning, sessionId, pin, daybreak }) {
 	const model = findModel(key);
 	if (!model) {
 		send({ type: "failed", id, error: `Unknown model '${key}'` });
+		return;
+	}
+	if (daybreak != null && !(DAYBREAK_PROGRAMS.has(daybreak) && supportsDaybreak(model))) {
+		send({ type: "failed", id, error: `Daybreak '${daybreak}' is not available for '${key}'` });
 		return;
 	}
 
@@ -193,14 +207,17 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin }) {
 	if (model.provider === "openrouter") {
 		options.headers = { "x-openrouter-metadata": "enabled" };
 	}
-	if (pin && model.api === "openai-completions") {
+	const routed = pin && model.api === "openai-completions";
+	if (routed || daybreak) {
 		options.onPayload = (payload) => {
 			if (payload && typeof payload === "object") {
-				payload.provider = { only: [pin], allow_fallbacks: false };
+				if (routed) payload.provider = { only: [pin], allow_fallbacks: false };
+				if (daybreak) payload.access_programs = { cyber: `daybreak_${daybreak}` };
 			}
 			return payload;
 		};
 	}
+	const withHint = (error) => (daybreak ? `${error} ${DAYBREAK_HINT}` : error);
 
 	try {
 		const events = runtime.streamSimple(model, context, options);
@@ -212,10 +229,13 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin }) {
 		}
 		clearTimeout(timer);
 		const result = await events.result();
-		send({ type: "done", id, message: { ...result, thinkingLevel: reasoning } });
+		if (daybreak && result.stopReason === "error") {
+			result.errorMessage = withHint(result.errorMessage ?? "Request failed.");
+		}
+		send({ type: "done", id, message: { ...result, thinkingLevel: reasoning, ...(daybreak && { daybreak }) } });
 	} catch (e) {
 		clearTimeout(timer);
-		send({ type: "failed", id, error: message(e) });
+		send({ type: "failed", id, error: withHint(message(e)) });
 	} finally {
 		controllers.delete(id);
 		useSession(sessionId, -1);

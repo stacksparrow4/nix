@@ -184,8 +184,10 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             sandbox,
             model,
             thinking,
+            daybreak,
         } => Ok(Response::Submitted(
-            rt.submit(conn, parent, text, sandbox, model, thinking).await?,
+            rt.submit(conn, parent, text, sandbox, model, thinking, daybreak)
+                .await?,
         )),
         Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),
         Request::Queue {

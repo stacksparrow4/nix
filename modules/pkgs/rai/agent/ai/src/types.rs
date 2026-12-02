@@ -54,6 +54,35 @@ pub struct Tool {
     pub parameters: Value,
 }
 
+const DAYBREAK_MODELS: &[(&str, &str)] = &[
+    ("openai-codex", "openai-codex-responses"),
+    ("openai", "openai-responses"),
+];
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Daybreak {
+    Blue,
+    Red,
+}
+
+impl Daybreak {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Daybreak::Blue => "blue",
+            Daybreak::Red => "red",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Daybreak> {
+        match s {
+            "blue" => Some(Daybreak::Blue),
+            "red" => Some(Daybreak::Red),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelInfo {
     pub provider: String,
@@ -66,6 +95,12 @@ pub struct ModelInfo {
 impl ModelInfo {
     pub fn key(&self) -> String {
         format!("{}/{}", self.provider, self.model)
+    }
+
+    pub fn supports_daybreak(&self) -> bool {
+        DAYBREAK_MODELS
+            .iter()
+            .any(|(provider, api)| self.provider == *provider && self.api == *api)
     }
 
     pub fn reasoning(&self) -> bool {
