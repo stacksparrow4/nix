@@ -14,6 +14,7 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - Providers, models and credentials come only from pi: `~/.pi/agent/auth.json` (rw, OAuth refresh), `models.json` (ro) and `models-store.json` (rw), mounted into the server box only, at the same paths as the pi harness. They are never in env, argv or `/rai/config.json`. Clients only ever see `ModelInfo` (provider, api, id, context window, thinking levels).
 - The client box has no network and no tool sockets. Tools never cross the client↔server protocol.
 - `web_search` runs `bx` in the server box, not a tool sandbox. `~/.config/brave-search` (the Brave key) is mounted read-only into the server box only, and only for workspaces with `web_search`.
+- `Complete` (Tab path completion) is a short-lived, unrecorded `!` command: the server runs a fixed `ls` in a sandbox the TUI could already submit to, and nothing is stored in the tree. It grants nothing new; it is the only request that runs in a sandbox without leaving a node.
 - A TUI may use the shared sandboxes and its own session only. Beyond that check the server trusts client requests. Prefer simple, readable code over defensive code.
 
 ## Invariants

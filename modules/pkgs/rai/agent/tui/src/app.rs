@@ -6,7 +6,7 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    CostChange, DEFAULT_THINKING, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
+    Completion, CostChange, DEFAULT_THINKING, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
     Pin, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
 };
 use rai_tree::{
@@ -18,6 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     commands::{self, Command},
+    complete::{self, Word},
     conversation::{Conversation, running_tool},
     editor::Editor,
     editor::ViMode,
@@ -52,6 +53,11 @@ enum Pending {
     Endpoints,
     Pin,
     RefreshPin,
+    Complete {
+        word: Word,
+        text: String,
+        cursor: usize,
+    },
 }
 
 pub enum Local {
@@ -63,6 +69,14 @@ pub enum Local {
 
 pub struct CommandMenu {
     pub matches: Vec<&'static Command>,
+    pub selected: usize,
+}
+
+pub struct PathMenu {
+    word: Word,
+    text: String,
+    cursor: usize,
+    pub items: Vec<Completion>,
     pub selected: usize,
 }
 
@@ -149,6 +163,7 @@ pub struct App {
     pub conv: Conversation,
     pub editor: Editor,
     command_sel: Option<(String, usize)>,
+    path_menu: Option<PathMenu>,
     pub tree_sel: Option<NodeId>,
     pub graph_descend: bool,
     pub graph_off: (isize, isize),
@@ -207,6 +222,7 @@ impl App {
             conv: Conversation::default(),
             editor: Editor::default(),
             command_sel: None,
+            path_menu: None,
             tree_sel: None,
             graph_descend: false,
             graph_off: (0, 0),
@@ -699,6 +715,10 @@ impl App {
                     self.on_pin_cost(change);
                 }
             }
+            (Pending::Complete { word, text, cursor }, Ok(Response::Completions(items))) => {
+                self.on_completions(word, text, cursor, items)
+            }
+            (Pending::Complete { .. }, _) => {}
             (_, Err(e)) => self.error(e),
             _ => {}
         }
@@ -795,7 +815,9 @@ impl App {
             self.sync_mode();
             return;
         }
-        let mode = if self.command_menu().is_some() {
+        let mode = if self.path_menu().is_some() {
+            Mode::Completions
+        } else if self.command_menu().is_some() {
             Mode::Commands
         } else {
             self.mode
@@ -803,14 +825,17 @@ impl App {
         for out in self.keymap.feed(mode, ev) {
             match out {
                 Out::Action(action) => self.act(action, ev),
-                Out::Key(key) => self.unbound(key),
+                Out::Key(key) => {
+                    self.path_menu = None;
+                    self.unbound(key);
+                }
             }
         }
     }
 
     fn unbound(&mut self, ev: KeyEvent) {
         match self.mode {
-            Mode::Insert | Mode::Commands => {
+            Mode::Insert | Mode::Commands | Mode::Completions => {
                 self.editor.insert_key(ev);
             }
             Mode::Normal | Mode::Visual => {
@@ -911,7 +936,7 @@ impl App {
         }
         self.last_ctrl_c = Some(now);
         match self.mode {
-            Mode::Insert | Mode::Commands | Mode::Normal | Mode::Visual => {
+            Mode::Insert | Mode::Commands | Mode::Completions | Mode::Normal | Mode::Visual => {
                 self.editor.clear();
                 self.set_mode(Mode::Insert);
             }
@@ -1124,6 +1149,12 @@ impl App {
 
     fn act(&mut self, action: Action, ev: KeyEvent) {
         self.graph_descend = false;
+        if !matches!(
+            action,
+            Action::CompletionNext | Action::CompletionPrev | Action::AcceptCompletion
+        ) {
+            self.path_menu = None;
+        }
         match action {
             Action::Abort => self.abort(),
             Action::Exit => {
@@ -1218,6 +1249,11 @@ impl App {
             Action::CommandNext => self.move_command(1),
             Action::CommandPrev => self.move_command(-1),
             Action::CompleteCommand => self.complete_command(),
+            Action::CompletePath => self.complete_path(ev),
+            Action::CompletionNext => self.move_completion(1),
+            Action::CompletionPrev => self.move_completion(-1),
+            Action::AcceptCompletion => self.accept_completion(),
+            Action::CancelCompletion => {}
             Action::RunCommand => {
                 self.complete_command();
                 self.submit();
@@ -1353,6 +1389,82 @@ impl App {
         };
         let name = menu.matches[menu.selected].name;
         self.editor.replace_before_cursor(&format!("/{name} "));
+    }
+
+    fn complete_path(&mut self, ev: KeyEvent) {
+        let bash = self.editor.text().trim_start().starts_with('!');
+        let before: Vec<char> = self.editor.before_cursor().chars().collect();
+        let Some(word) = complete::word(&before, bash) else {
+            self.unbound(ev);
+            return;
+        };
+        let Some(sandbox) = self.selected_sandbox().map(|s| s.id.clone()) else {
+            return;
+        };
+        let prefix = word.prefix.clone();
+        let pending = Pending::Complete {
+            word,
+            text: self.editor.text(),
+            cursor: self.editor.cursor(),
+        };
+        self.send(Request::Complete { sandbox, prefix }, pending);
+    }
+
+    fn on_completions(&mut self, word: Word, text: String, cursor: usize, items: Vec<Completion>) {
+        if self.mode != Mode::Insert || self.editor.text() != text || self.editor.cursor() != cursor {
+            return;
+        }
+        match items.as_slice() {
+            [] => {}
+            [item] => {
+                let item = item.clone();
+                self.editor
+                    .replace_from(word.start, &complete::render(&item.value, &word, !item.dir));
+            }
+            _ => {
+                let common = complete::common_prefix(&items);
+                if common.chars().count() > word.prefix.chars().count()
+                    && common.starts_with(&word.prefix)
+                {
+                    self.editor
+                        .replace_from(word.start, &complete::render(&common, &word, false));
+                }
+                self.path_menu = Some(PathMenu {
+                    word,
+                    text: self.editor.text(),
+                    cursor: self.editor.cursor(),
+                    items,
+                    selected: 0,
+                });
+            }
+        }
+    }
+
+    pub fn path_menu(&self) -> Option<&PathMenu> {
+        self.path_menu.as_ref().filter(|m| {
+            self.mode == Mode::Insert
+                && self.editor.cursor() == m.cursor
+                && self.editor.text() == m.text
+        })
+    }
+
+    fn move_completion(&mut self, delta: isize) {
+        if let Some(menu) = &mut self.path_menu {
+            let len = menu.items.len() as isize;
+            menu.selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    fn accept_completion(&mut self) {
+        if self.path_menu().is_none() {
+            return;
+        }
+        let Some(menu) = self.path_menu.take() else {
+            return;
+        };
+        let item = &menu.items[menu.selected];
+        self.editor
+            .replace_from(menu.word.start, &complete::render(&item.value, &menu.word, !item.dir));
     }
 
     fn command(&mut self, input: &str) {

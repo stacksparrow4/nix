@@ -199,6 +199,9 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             Ok(Response::Ok)
         }
         Request::RefreshPin { model } => Ok(Response::PinCost(rt.refresh_pin(&model).await)),
+        Request::Complete { sandbox, prefix } => {
+            Ok(Response::Completions(rt.complete(conn, &sandbox, &prefix).await?))
+        }
     }
 }
 

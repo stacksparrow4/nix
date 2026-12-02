@@ -1,3 +1,4 @@
+mod complete;
 mod pins;
 mod sandboxes;
 mod server;
@@ -12,7 +13,7 @@ use std::{
 use async_trait::async_trait;
 use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash};
 use rai_ai::{Bridge, EndpointRow, ModelInfo, Pin, routable};
-use rai_protocol::{CostChange, Event, SandboxInfo, Submitted};
+use rai_protocol::{Completion, CostChange, Event, SandboxInfo, Submitted};
 use rai_sandbox::Sandbox;
 use rai_tree::{
     Body, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserBash,
@@ -219,6 +220,16 @@ impl Runtime {
 
     pub fn session_of(&self, conn: ConnId) -> Option<String> {
         self.inner.sandboxes.session_of(conn)
+    }
+
+    pub async fn complete(
+        &self,
+        conn: ConnId,
+        sandbox_id: &str,
+        prefix: &str,
+    ) -> Result<Vec<Completion>, String> {
+        let (sandbox, _) = self.inner.sandboxes.get(conn, sandbox_id)?;
+        Ok(complete::complete(sandbox.as_ref(), prefix).await)
     }
 
     pub fn disconnect(&self, conn: ConnId) {

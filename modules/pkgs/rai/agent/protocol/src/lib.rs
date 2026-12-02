@@ -32,6 +32,7 @@ pub enum Request {
     Endpoints { model: String },
     Pin { model: String, pin: Pin },
     RefreshPin { model: String },
+    Complete { sandbox: String, prefix: String },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +71,12 @@ pub struct CostChange {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Completion {
+    pub value: String,
+    pub dir: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExchangeView {
     pub user_id: NodeId,
     pub chain: Vec<NodeSummary>,
@@ -87,6 +94,7 @@ pub enum Response {
     Submitted(Submitted),
     Endpoints(EndpointList),
     PinCost(Option<CostChange>),
+    Completions(Vec<Completion>),
     Ok,
 }
 

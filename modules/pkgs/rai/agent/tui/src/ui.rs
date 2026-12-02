@@ -8,7 +8,8 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, CommandMenu},
+    app::App,
+    complete,
     conversation::View,
     editor::ViMode,
     keymap::Mode,
@@ -158,37 +159,44 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         None => "─".repeat(width),
     };
     lines.push(ansi(&Line::from(Span::styled(bottom, border)), width));
-    if let Some(menu) = app.command_menu() {
-        command_menu(&menu, width, &mut lines);
+    if let Some(menu) = app.path_menu() {
+        let entries: Vec<(String, &str)> =
+            menu.items.iter().map(|item| (complete::label(item), "")).collect();
+        command_menu(&entries, menu.selected, width, &mut lines);
+    } else if let Some(menu) = app.command_menu() {
+        let entries: Vec<(String, &str)> = menu
+            .matches
+            .iter()
+            .map(|c| (c.name.to_string(), c.description))
+            .collect();
+        command_menu(&entries, menu.selected, width, &mut lines);
     }
     lines.push(ansi(&footer(app, width), width));
 
     (lines, (editor_top + cursor.0, cursor.1))
 }
 
-fn command_menu(menu: &CommandMenu, w: usize, lines: &mut Vec<String>) {
-    let total = menu.matches.len();
-    let start = menu
-        .selected
+fn command_menu(entries: &[(String, &str)], selected_idx: usize, w: usize, lines: &mut Vec<String>) {
+    let total = entries.len();
+    let start = selected_idx
         .saturating_sub(COMMAND_ROWS / 2)
         .min(total.saturating_sub(COMMAND_ROWS));
-    let column = menu
-        .matches
+    let column = entries
         .iter()
-        .map(|c| width(c.name) + COMMAND_GAP)
+        .map(|(name, _)| width(name) + COMMAND_GAP)
         .max()
         .unwrap_or(0)
         .clamp(COMMAND_COLUMN.0, COMMAND_COLUMN.1);
-    for (i, command) in menu.matches.iter().enumerate().skip(start).take(COMMAND_ROWS) {
-        let selected = i == menu.selected;
+    for (i, (entry_name, entry_description)) in entries.iter().enumerate().skip(start).take(COMMAND_ROWS) {
+        let selected = i == selected_idx;
         let arrow = if selected { "→ " } else { "  " };
-        let name = truncate(command.name, column - COMMAND_GAP);
+        let name = truncate(entry_name, column - COMMAND_GAP);
         let room = w.saturating_sub(width(arrow) + column + 2);
         let description = if w > 40 && room > 10 {
             format!(
                 "{}{}",
                 " ".repeat(column - width(&name)),
-                truncate(command.description, room)
+                truncate(entry_description, room)
             )
         } else {
             String::new()
@@ -207,7 +215,7 @@ fn command_menu(menu: &CommandMenu, w: usize, lines: &mut Vec<String>) {
     if total > COMMAND_ROWS {
         lines.push(ansi(
             &Line::from(Span::styled(
-                format!("  ({}/{total})", menu.selected + 1),
+                format!("  ({}/{total})", selected_idx + 1),
                 fg(MUTED),
             )),
             w,

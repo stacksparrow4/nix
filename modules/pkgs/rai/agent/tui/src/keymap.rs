@@ -4,6 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 pub enum Mode {
     Insert,
     Commands,
+    Completions,
     Normal,
     Visual,
     Graph,
@@ -53,22 +54,37 @@ pub enum Action {
     CommandPrev,
     CompleteCommand,
     RunCommand,
+    CompletePath,
+    CompletionNext,
+    CompletionPrev,
+    AcceptCompletion,
+    CancelCompletion,
 }
 
 use Action::*;
 use Mode::*;
 
-const ALL: &[Mode] = &[Insert, Commands, Normal, Visual, Graph, Search, Models, Endpoints];
-const PROMPT: &[Mode] = &[Insert, Commands, Normal, Visual];
-const INSERT: &[Mode] = &[Insert, Commands];
+const ALL: &[Mode] = &[
+    Insert, Commands, Completions, Normal, Visual, Graph, Search, Models, Endpoints,
+];
+const PROMPT: &[Mode] = &[Insert, Commands, Completions, Normal, Visual];
+const INSERT: &[Mode] = &[Insert, Commands, Completions];
 
 const BINDINGS: &[(&[Mode], &str, Action)] = &[
+    (&[Completions], "<Down>", CompletionNext),
+    (&[Completions], "<C-n>", CompletionNext),
+    (&[Completions], "<Up>", CompletionPrev),
+    (&[Completions], "<C-p>", CompletionPrev),
+    (&[Completions], "<Tab>", AcceptCompletion),
+    (&[Completions], "<CR>", AcceptCompletion),
+    (&[Completions], "<Esc>", CancelCompletion),
     (&[Commands], "<Down>", CommandNext),
     (&[Commands], "<C-n>", CommandNext),
     (&[Commands], "<Up>", CommandPrev),
     (&[Commands], "<C-p>", CommandPrev),
     (&[Commands], "<Tab>", CompleteCommand),
     (&[Commands], "<CR>", RunCommand),
+    (&[Insert], "<Tab>", CompletePath),
     (ALL, "<C-c>", Abort),
     (PROMPT, "<C-d>", Exit),
     (PROMPT, "<C-o>", ToggleTools),

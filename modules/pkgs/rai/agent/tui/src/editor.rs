@@ -244,6 +244,22 @@ impl Editor {
         self.text[..self.cursor].iter().collect()
     }
 
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn replace_from(&mut self, start: usize, s: &str) {
+        if !self.changing {
+            self.begin_change();
+        }
+        self.recording = None;
+        self.want_col = None;
+        let s = chars(s);
+        let n = s.len();
+        self.text.splice(start..self.cursor, s);
+        self.cursor = start + n;
+    }
+
     pub fn replace_before_cursor(&mut self, s: &str) {
         if !self.changing {
             self.begin_change();

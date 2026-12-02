@@ -1,5 +1,6 @@
 mod app;
 mod commands;
+mod complete;
 mod conversation;
 mod editor;
 mod graph;
