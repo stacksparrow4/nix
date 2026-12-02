@@ -39,11 +39,7 @@ pub fn tool() -> Tool {
 }
 
 fn error(content: impl Into<String>) -> ToolResult {
-    ToolResult {
-        content: content.into(),
-        is_error: true,
-        duration_ms: None,
-    }
+    ToolResult::new(content, true)
 }
 
 pub struct BashOutcome {
@@ -128,11 +124,7 @@ async fn exec(
     }
 
     BashOutcome {
-        result: ToolResult {
-            content: body,
-            is_error,
-            duration_ms: None,
-        },
+        result: ToolResult::new(body, is_error),
         end,
     }
 }

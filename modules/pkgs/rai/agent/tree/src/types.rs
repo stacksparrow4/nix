@@ -140,6 +140,25 @@ pub struct ToolResult {
     pub is_error: bool,
     #[serde(default)]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<NodeId>,
+}
+
+impl ToolResult {
+    pub fn new(content: impl Into<String>, is_error: bool) -> ToolResult {
+        ToolResult {
+            content: content.into(),
+            is_error,
+            duration_ms: None,
+            subagent: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpawnRef {
+    pub turn_id: NodeId,
+    pub call_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -168,14 +187,8 @@ impl TurnPayload {
             .map(|c| c.id.to_string())
             .collect();
         for id in missing {
-            self.tool_results.insert(
-                id,
-                ToolResult {
-                    content: ABORTED_RESULT.to_string(),
-                    is_error: true,
-                    duration_ms: None,
-                },
-            );
+            self.tool_results
+                .insert(id, ToolResult::new(ABORTED_RESULT, true));
         }
     }
 }
@@ -197,6 +210,8 @@ pub struct Node {
     pub exchange_root_id: NodeId,
     pub fork_kind: Option<ForkKind>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<SpawnRef>,
 }
 
 impl Node {
@@ -311,6 +326,7 @@ impl Node {
             exchange_root_id: self.exchange_root_id.clone(),
             fork_kind: self.fork_kind,
             created_at: self.created_at,
+            spawned_by: self.spawned_by.clone(),
             label,
             error,
             tools,
@@ -344,6 +360,11 @@ pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
         && let Some(command) = arguments.get("command").and_then(Value::as_str)
     {
         return format!("bash {}", one_line(command, max));
+    }
+    if name == "task"
+        && let Some(prompt) = arguments.get("prompt").and_then(Value::as_str)
+    {
+        return format!("task {}", one_line(prompt, max));
     }
     name.to_string()
 }
@@ -383,6 +404,8 @@ pub struct NodeSummary {
     pub exchange_root_id: NodeId,
     pub fork_kind: Option<ForkKind>,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by: Option<SpawnRef>,
     pub label: String,
     pub error: Option<String>,
     pub tools: Vec<ToolSummary>,

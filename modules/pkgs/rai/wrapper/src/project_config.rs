@@ -26,6 +26,38 @@ pub struct RaiConfig {
     pub git: bool,
     pub models_list: Option<ModelsList>,
     pub daybreak: Option<Daybreak>,
+    pub subagent_model: Option<SubagentModel>,
+}
+
+pub const INHERIT: &str = "inherit";
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SubagentModel(String);
+
+impl SubagentModel {
+    pub fn key(&self) -> Option<&str> {
+        (self.0 != INHERIT).then_some(&self.0)
+    }
+}
+
+impl TryFrom<String> for SubagentModel {
+    type Error = String;
+
+    fn try_from(model: String) -> Result<Self, Self::Error> {
+        if model != INHERIT && !valid_model_key(&model) {
+            return Err(format!(
+                "Invalid subagent model '{model}': must be {INHERIT} or <provider>/<id>"
+            ));
+        }
+        Ok(SubagentModel(model))
+    }
+}
+
+impl From<SubagentModel> for String {
+    fn from(model: SubagentModel) -> Self {
+        model.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

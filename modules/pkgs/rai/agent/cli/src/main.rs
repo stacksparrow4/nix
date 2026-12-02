@@ -5,7 +5,7 @@ use std::{
 };
 
 use rai_agent::Tools;
-use rai_ai::{Bridge, Daybreak};
+use rai_ai::{Bridge, Daybreak, SubagentModel};
 use rai_client::Connection;
 use rai_runtime::Runtime;
 use rai_tree::SandboxMode;
@@ -25,9 +25,11 @@ enum Config {
     Server {
         workspace: String,
         system_prompt: String,
+        subagent_system_prompt: String,
         pi_bridge: PathBuf,
         bash: bool,
         web_search: Option<PathBuf>,
+        subagents: bool,
         models: Option<Vec<String>>,
     },
     Client {
@@ -36,6 +38,7 @@ enum Config {
         mode: SandboxMode,
         model: Option<String>,
         daybreak: Option<Daybreak>,
+        subagent_model: Option<SubagentModel>,
     },
 }
 
@@ -67,15 +70,22 @@ async fn run() -> Result<(), String> {
         Config::Server {
             workspace,
             system_prompt,
+            subagent_system_prompt,
             pi_bridge,
             bash,
             web_search,
+            subagents,
             models,
         } => {
             serve(
                 workspace,
                 system_prompt,
-                Tools { bash, web_search },
+                subagent_system_prompt,
+                Tools {
+                    bash,
+                    web_search,
+                    task: subagents,
+                },
                 pi_bridge,
                 models,
             )
@@ -87,13 +97,18 @@ async fn run() -> Result<(), String> {
             mode,
             model,
             daybreak,
-        } => client(&socket, session, mode, model, daybreak).await,
+            subagent_model,
+        } => {
+            let subagent_model = subagent_model.unwrap_or_default();
+            client(&socket, session, mode, model, daybreak, subagent_model).await
+        }
     }
 }
 
 async fn serve(
     workspace: String,
     system_prompt: String,
+    subagent_system_prompt: String,
     tools: Tools,
     pi_bridge: PathBuf,
     allowed: Option<Vec<String>>,
@@ -129,6 +144,7 @@ async fn serve(
         PathBuf::from(SANDBOX_DIR),
         workspace,
         system_prompt,
+        subagent_system_prompt,
         tools,
         bridge,
         default_model,
@@ -154,11 +170,27 @@ async fn client(
     mode: SandboxMode,
     model: Option<String>,
     daybreak: Option<Daybreak>,
+    subagent_model: SubagentModel,
 ) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
     let model = model.unwrap_or_else(|| hello.default_model.clone());
     if !hello.models.iter().any(|m| m.key() == model) {
         return Err(format!("Unknown model '{model}'"));
     }
-    rai_tui::run(conn, hello, incoming, session, mode, model, daybreak).await
+    if let Some(key) = subagent_model.key()
+        && !hello.models.iter().any(|m| m.key() == key)
+    {
+        return Err(format!("Unknown subagent model '{key}'"));
+    }
+    rai_tui::run(
+        conn,
+        hello,
+        incoming,
+        session,
+        mode,
+        model,
+        daybreak,
+        subagent_model,
+    )
+    .await
 }

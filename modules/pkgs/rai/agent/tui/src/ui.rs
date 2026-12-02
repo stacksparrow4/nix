@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::App,
+    app::{App, ModelTarget},
     complete,
     conversation::View,
     editor::ViMode,
@@ -90,7 +90,8 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
         thinking: app.show_thinking,
     };
     let mut lines = vec![String::new(); TOP_PADDING];
-    lines.extend(app.conv.lines(view, &app.tool_started));
+    let tasks = app.task_progress();
+    lines.extend(app.conv.lines(view, &app.tool_started, &tasks));
 
     let bash_running = app
         .conv
@@ -243,7 +244,10 @@ fn model_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) 
     lines.push(String::new());
     lines.push(ansi(&Line::from(Span::styled("─".repeat(w), border)), w));
 
-    let prompt = " model: ";
+    let prompt = match app.model_target {
+        ModelTarget::Main => " model: ",
+        ModelTarget::Subagent => " subagent model: ",
+    };
     let cursor = (
         lines.len(),
         (width(prompt) + width(&app.model_filter)).min(w.saturating_sub(1)),
@@ -264,18 +268,22 @@ fn model_picker(app: &App, w: usize, lines: &mut Vec<String>) -> (usize, usize) 
         ));
     }
     let start = (app.model_sel + 1).saturating_sub(PICKER_ROWS);
+    let current = app.model_selected();
     for (i, m) in matches.iter().enumerate().skip(start).take(PICKER_ROWS) {
-        let key = m.key();
         let selected = i == app.model_sel;
+        let detail = match m.info {
+            Some(info) => format!("  {}", tokens(info.context_window)),
+            None => format!("  same as {}", app.model),
+        };
         let mut spans = vec![
             Span::styled(if selected { " → " } else { "   " }, fg(ACCENT)),
             Span::styled(
-                key.clone(),
+                m.choice.label().to_string(),
                 if selected { bold(ACCENT) } else { fg(TEXT) },
             ),
-            Span::styled(format!("  {}", tokens(m.context_window)), fg(DIM)),
+            Span::styled(detail, fg(DIM)),
         ];
-        if key == app.model {
+        if m.choice == current {
             spans.push(Span::styled(" ✓", fg(SUCCESS)));
         }
         lines.push(ansi(&Line::from(spans), w));
@@ -553,7 +561,12 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .current_model()
         .filter(|m| m.reasoning())
         .map(|_| app.effective_thinking());
-    let right = [app.daybreak_label(), sandbox, Some(model), thinking]
+    let subagent = app
+        .subagent_model
+        .key()
+        .map(|key| format!("sub:{key}"));
+    let viewing = app.conv.spawned_by().map(|_| "subagent (ctrl+g to return)".to_string());
+    let right = [viewing, app.daybreak_label(), sandbox, Some(model), subagent, thinking]
         .into_iter()
         .flatten()
         .collect::<Vec<String>>()

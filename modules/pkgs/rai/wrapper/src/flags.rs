@@ -3,7 +3,7 @@ use std::env;
 use crate::{
     Args,
     daybreak::Daybreak,
-    project_config::{self, Project},
+    project_config::{self, Project, SubagentModel},
     workspace::Profile,
 };
 
@@ -55,6 +55,7 @@ pub struct Flags {
     pub mode: Mode,
     pub model: Option<String>,
     pub daybreak: Option<Daybreak>,
+    pub subagent_model: Option<SubagentModel>,
     pub project: Project,
 }
 
@@ -103,6 +104,25 @@ impl Flags {
             ));
         }
 
+        let subagent_model = match &args.subagent_model {
+            Some(model) => Some(SubagentModel::try_from(model.clone())?),
+            None if profile.subagents() => {
+                project.as_ref().and_then(|(_, c)| c.subagent_model.clone())
+            }
+            None => None,
+        };
+
+        if let (Some(key), Some((path, config))) =
+            (subagent_model.as_ref().and_then(SubagentModel::key), &project)
+            && let Some(allowed) = &config.models_list
+            && !allowed.iter().any(|m| m == key)
+        {
+            return Err(format!(
+                "Subagent model '{key}' is not in \"models-list\" of {}",
+                path.display()
+            ));
+        }
+
         let daybreak = args
             .daybreak
             .or_else(|| project.as_ref().and_then(|(_, c)| c.daybreak));
@@ -112,6 +132,7 @@ impl Flags {
             mode,
             model: args.model.clone(),
             daybreak,
+            subagent_model,
             project: Project {
                 config: project.map(|(_, config)| config),
                 agents_md,

@@ -18,6 +18,27 @@ use crate::{
 };
 
 const BASH_PREVIEW_LINES: usize = 20;
+const TASK_TITLE_CHARS: usize = 80;
+
+pub const TASK: &str = "task";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskProgress {
+    pub turns: usize,
+    pub activity: String,
+}
+
+pub type TaskKey = (NodeId, String);
+
+pub type Tasks = HashMap<TaskKey, TaskProgress>;
+
+#[derive(Clone)]
+pub struct TaskCall {
+    pub turn_id: NodeId,
+    pub call_id: String,
+    pub subagent: Option<NodeId>,
+    pub pending: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct View {
@@ -36,7 +57,15 @@ struct Cached {
     node: Node,
     view: View,
     lead: bool,
+    first_task: usize,
     lines: Vec<String>,
+}
+
+struct Render<'a> {
+    view: View,
+    started: &'a HashMap<String, Instant>,
+    tasks: &'a Tasks,
+    first_task: usize,
 }
 
 #[derive(Default)]
@@ -68,6 +97,29 @@ impl Conversation {
         }
     }
 
+    pub fn spawned_by(&self) -> Option<&rai_tree::SpawnRef> {
+        self.nodes.first()?.spawned_by.as_ref()
+    }
+
+    pub fn task_calls(&self) -> Vec<TaskCall> {
+        let mut calls = vec![];
+        for node in &self.nodes {
+            let Some(t) = node.turn() else {
+                continue;
+            };
+            for call in t.tool_calls().iter().filter(|c| c.name == TASK) {
+                let result = t.tool_results.get(call.id);
+                calls.push(TaskCall {
+                    turn_id: node.id.clone(),
+                    call_id: call.id.to_string(),
+                    subagent: result.and_then(|r| r.subagent.clone()),
+                    pending: result.is_none() && node.status.is_running(),
+                });
+            }
+        }
+        calls
+    }
+
     pub fn last_message(&self) -> Option<String> {
         self.nodes.iter().rev().find_map(|n| match &n.body {
             Body::Turn(t) => Some(t.text()).filter(|s| !s.trim().is_empty()),
@@ -88,7 +140,12 @@ impl Conversation {
         self.notices.push(Notice { at, text, error });
     }
 
-    pub fn lines(&mut self, view: View, started: &HashMap<String, Instant>) -> Vec<String> {
+    pub fn lines(
+        &mut self,
+        view: View,
+        started: &HashMap<String, Instant>,
+        tasks: &Tasks,
+    ) -> Vec<String> {
         let mut out: Vec<String> = vec![];
         let mut notices = self.notices.iter().peekable();
         let push_notices = |out: &mut Vec<String>, at: usize, notices: &mut std::iter::Peekable<std::slice::Iter<Notice>>| {
@@ -107,17 +164,28 @@ impl Conversation {
             }
         };
         push_notices(&mut out, 0, &mut notices);
+        let mut first_task = 0;
         for (i, node) in self.nodes.iter().enumerate() {
             let lead = !out.is_empty();
-            let live = has_running_tool(node) && (view.expanded || node.user_bash().is_some());
-            let hit = self
-                .cache
-                .get(&node.id)
-                .filter(|c| !live && c.view == view && c.lead == lead && c.node == *node);
+            let live = has_running_tool(node)
+                && (view.expanded || node.user_bash().is_some() || has_running_task(node));
+            let hit = self.cache.get(&node.id).filter(|c| {
+                !live
+                    && c.view == view
+                    && c.lead == lead
+                    && c.first_task == first_task
+                    && c.node == *node
+            });
             match hit {
                 Some(c) => out.extend(c.lines.iter().cloned()),
                 None => {
-                    let lines: Vec<String> = render_node(node, lead, view, started)
+                    let ctx = Render {
+                        view,
+                        started,
+                        tasks,
+                        first_task,
+                    };
+                    let lines: Vec<String> = render_node(node, lead, &ctx)
                         .iter()
                         .map(|l| ansi(l, view.width))
                         .collect();
@@ -128,11 +196,13 @@ impl Conversation {
                             node: node.clone(),
                             view,
                             lead,
+                            first_task,
                             lines,
                         },
                     );
                 }
             }
+            first_task += task_count(node);
             push_notices(&mut out, i + 1, &mut notices);
         }
         push_notices(&mut out, usize::MAX, &mut notices);
@@ -142,6 +212,20 @@ impl Conversation {
 
 fn has_running_tool(node: &Node) -> bool {
     node.status == NodeStatus::RunningTools
+}
+
+fn has_running_task(node: &Node) -> bool {
+    node.turn().is_some_and(|t| {
+        t.tool_calls()
+            .iter()
+            .any(|c| c.name == TASK && !t.tool_results.contains_key(c.id))
+    })
+}
+
+fn task_count(node: &Node) -> usize {
+    node.turn().map_or(0, |t| {
+        t.tool_calls().iter().filter(|c| c.name == TASK).count()
+    })
 }
 
 pub fn running_tool(node: &Node) -> Option<String> {
@@ -177,7 +261,8 @@ fn blank_bg(width: usize, bg: Color) -> Line<'static> {
     Line::from(Span::raw(" ".repeat(width))).style(Style::default().bg(bg))
 }
 
-fn render_node(node: &Node, lead: bool, view: View, started: &HashMap<String, Instant>) -> Vec<Line<'static>> {
+fn render_node(node: &Node, lead: bool, ctx: &Render) -> Vec<Line<'static>> {
+    let view = ctx.view;
     let inner = view.width.saturating_sub(2).max(1);
     match &node.body {
         Body::User(u) if u.bash.is_some() => {
@@ -199,13 +284,15 @@ fn render_node(node: &Node, lead: bool, view: View, started: &HashMap<String, In
             out.push(blank_bg(view.width, USER_MESSAGE_BG));
             out
         }
-        Body::Turn(t) => render_turn(node, t, view, started),
+        Body::Turn(t) => render_turn(node, t, ctx),
     }
 }
 
-fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<String, Instant>) -> Vec<Line<'static>> {
+fn render_turn(node: &Node, t: &TurnPayload, ctx: &Render) -> Vec<Line<'static>> {
+    let view = ctx.view;
     let inner = view.width.saturating_sub(2).max(1);
     let mut out = vec![];
+    let mut task_no = ctx.first_task;
     let mut need_spacer = true;
     let blocks = t.message.blocks();
     let mut i = 0;
@@ -250,8 +337,24 @@ fn render_turn(node: &Node, t: &TurnPayload, view: View, started: &HashMap<Strin
             Block::ToolCall(call) => {
                 i += 1;
                 let streaming = node.status == NodeStatus::Streaming && i == blocks.len();
+                let task = (call.name == TASK).then(|| {
+                    task_no += 1;
+                    TaskBox {
+                        number: task_no,
+                        progress: ctx.tasks.get(&(node.id.clone(), call.id.to_string())),
+                    }
+                });
                 out.push(Line::default());
-                out.extend(tool_box(node, t, call.id, call.name, call.arguments, streaming, view, started));
+                out.extend(tool_box(
+                    node,
+                    t,
+                    call.id,
+                    call.name,
+                    call.arguments,
+                    streaming,
+                    task,
+                    ctx,
+                ));
             }
         }
     }
@@ -288,8 +391,28 @@ pub fn duration(ms: u64) -> String {
     format!("{}h {}m {s}s", m / 60, m % 60)
 }
 
-fn tool_title(name: &str, arguments: &Value, streaming: bool) -> Vec<Span<'static>> {
+struct TaskBox<'a> {
+    number: usize,
+    progress: Option<&'a TaskProgress>,
+}
+
+fn tool_title(
+    name: &str,
+    arguments: &Value,
+    streaming: bool,
+    task: Option<&TaskBox>,
+) -> Vec<Span<'static>> {
     let title = bold(TOOL_TITLE);
+    if let Some(task) = task {
+        let mut spans = vec![Span::styled(format!("task #{} ", task.number), title)];
+        if let Some(prompt) = arguments.get("prompt").and_then(Value::as_str) {
+            spans.push(Span::styled(
+                sanitize(&rai_tree::one_line(prompt, TASK_TITLE_CHARS)),
+                fg(ACCENT),
+            ));
+        }
+        return spans;
+    }
     if name == "bash"
         && let Some(command) = arguments.get("command").and_then(Value::as_str)
     {
@@ -326,9 +449,10 @@ fn tool_box(
     name: &str,
     arguments: &Value,
     streaming: bool,
-    view: View,
-    started: &HashMap<String, Instant>,
+    task: Option<TaskBox>,
+    ctx: &Render,
 ) -> Vec<Line<'static>> {
+    let (view, started) = (ctx.view, ctx.started);
     let result = t.tool_results.get(id);
     let bg = match result {
         None => TOOL_PENDING_BG,
@@ -336,7 +460,36 @@ fn tool_box(
         Some(_) => TOOL_SUCCESS_BG,
     };
     let inner = view.width.saturating_sub(2).max(1);
-    let mut rows: Vec<Line<'static>> = wrap_styled(&tool_title(name, arguments, streaming), inner);
+    let mut rows: Vec<Line<'static>> =
+        wrap_styled(&tool_title(name, arguments, streaming, task.as_ref()), inner);
+
+    if let Some(task) = &task {
+        let running = result.is_none() && node.status == NodeStatus::RunningTools;
+        if running {
+            let status = match task.progress {
+                Some(p) if !p.activity.is_empty() => {
+                    format!(" {} · {}", turns(p.turns), sanitize(&p.activity))
+                }
+                Some(p) if p.turns > 0 => format!(" {}", turns(p.turns)),
+                _ => " starting…".to_string(),
+            };
+            rows.push(Line::default());
+            rows.extend(wrap_styled(
+                &[
+                    Span::styled(crate::ui::spinner(), fg(ACCENT)),
+                    Span::styled(status, fg(MUTED)),
+                ],
+                inner,
+            ));
+        }
+        if running || view.expanded {
+            rows.push(Line::default());
+            rows.push(Line::from(key_hint(
+                &format!("/subagent {}", task.number),
+                "to open",
+            )));
+        }
+    }
 
     if view.expanded {
         if let Some(r) = result {
@@ -363,6 +516,13 @@ fn tool_box(
     out.extend(block(rows, view.width, Some(bg)));
     out.push(blank_bg(view.width, bg));
     out
+}
+
+fn turns(n: usize) -> String {
+    match n {
+        1 => "1 turn".to_string(),
+        n => format!("{n} turns"),
+    }
 }
 
 fn key_hint(key: &str, description: &str) -> Vec<Span<'static>> {

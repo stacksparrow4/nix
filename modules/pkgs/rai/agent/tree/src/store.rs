@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
     Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, SandboxMode,
-    TurnPayload, UserPayload, now_ms,
+    SpawnRef, TurnPayload, UserPayload, now_ms,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -14,7 +14,7 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("database error: {e}")
 }
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE nodes(
@@ -26,9 +26,12 @@ CREATE TABLE nodes(
   stop_reason      TEXT NULL,
   exchange_root_id TEXT NOT NULL,
   fork_kind        TEXT NULL,
-  created_at       INTEGER NOT NULL
+  created_at       INTEGER NOT NULL,
+  spawned_by_turn  TEXT NULL,
+  spawned_by_call  TEXT NULL
 );
 CREATE INDEX nodes_parent ON nodes(parent_id);
+CREATE INDEX nodes_spawned_by ON nodes(spawned_by_turn);
 CREATE INDEX nodes_exchange ON nodes(exchange_root_id);
 CREATE INDEX nodes_status ON nodes(status);
 CREATE VIRTUAL TABLE nodes_fts USING fts5(node_id UNINDEXED, text);
@@ -48,6 +51,12 @@ CREATE INDEX generations_state ON generations(state);
 CREATE INDEX generations_root ON generations(root_user_id);
 ";
 
+const MIGRATE_3_TO_4: &str = "
+ALTER TABLE nodes ADD COLUMN spawned_by_turn TEXT NULL;
+ALTER TABLE nodes ADD COLUMN spawned_by_call TEXT NULL;
+CREATE INDEX nodes_spawned_by ON nodes(spawned_by_turn);
+";
+
 fn cols(prefix: &str) -> String {
     [
         "id",
@@ -59,6 +68,8 @@ fn cols(prefix: &str) -> String {
         "exchange_root_id",
         "fork_kind",
         "created_at",
+        "spawned_by_turn",
+        "spawned_by_call",
     ]
     .iter()
     .map(|c| format!("{prefix}{c}"))
@@ -72,6 +83,8 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
     let status: String = row.get(4)?;
     let stop_reason: Option<String> = row.get(5)?;
     let fork_kind: Option<String> = row.get(7)?;
+    let spawned_by_turn: Option<String> = row.get(9)?;
+    let spawned_by_call: Option<String> = row.get(10)?;
 
     let conv = |e: String| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -100,6 +113,9 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
         exchange_root_id: row.get(6)?,
         fork_kind: fork_kind.as_deref().and_then(ForkKind::parse),
         created_at: row.get(8)?,
+        spawned_by: spawned_by_turn
+            .zip(spawned_by_call)
+            .map(|(turn_id, call_id)| SpawnRef { turn_id, call_id }),
     })
 }
 
@@ -172,6 +188,12 @@ impl Store {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(err)?;
             tx.commit().map_err(err)?;
+        } else if version == 3 {
+            let tx = conn.unchecked_transaction().map_err(err)?;
+            tx.execute_batch(MIGRATE_3_TO_4).map_err(err)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(err)?;
+            tx.commit().map_err(err)?;
         } else if version != SCHEMA_VERSION {
             return Err(format!(
                 "database schema version {version} is not supported (expected {SCHEMA_VERSION})"
@@ -198,8 +220,8 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         self.conn
             .execute(
-                "INSERT INTO nodes(id, parent_id, kind, payload, status, stop_reason, exchange_root_id, fork_kind, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO nodes(id, parent_id, kind, payload, status, stop_reason, exchange_root_id, fork_kind, created_at, spawned_by_turn, spawned_by_call)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     node.id,
                     node.parent_id,
@@ -210,6 +232,8 @@ impl Store {
                     node.exchange_root_id,
                     node.fork_kind.map(ForkKind::as_str),
                     node.created_at,
+                    node.spawned_by.as_ref().map(|s| &s.turn_id),
+                    node.spawned_by.as_ref().map(|s| &s.call_id),
                 ],
             )
             .map_err(err)?;
@@ -274,12 +298,23 @@ impl Store {
             ),
             None => self.query_nodes(
                 &format!(
-                    "SELECT {} FROM nodes WHERE parent_id IS NULL ORDER BY created_at, rowid",
+                    "SELECT {} FROM nodes WHERE parent_id IS NULL AND spawned_by_turn IS NULL
+                     ORDER BY created_at, rowid",
                     cols("")
                 ),
                 [],
             ),
         }
+    }
+
+    pub fn subagents_of(&self, turn_id: &str) -> Result<Vec<Node>> {
+        self.query_nodes(
+            &format!(
+                "SELECT {} FROM nodes WHERE spawned_by_turn = ?1 ORDER BY created_at, rowid",
+                cols("")
+            ),
+            [turn_id],
+        )
     }
 
     pub fn path(&self, id: &str) -> Result<Vec<Node>> {

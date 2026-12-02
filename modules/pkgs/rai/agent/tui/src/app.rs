@@ -6,12 +6,13 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
-    Pin, QueueKind, Queued, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
+    Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, Hello,
+    INHERIT, ModelInfo, OPENROUTER, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
+    SandboxState, SubagentModel, Submitted, routable,
 };
 use rai_tree::{
     Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode,
-    now_ms,
+    ToolState, now_ms,
 };
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::UnboundedSender;
@@ -19,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     commands::{self, Command},
     complete::{self, Word},
-    conversation::{Conversation, running_tool},
+    conversation::{Conversation, TaskKey, TaskProgress, Tasks, running_tool},
     editor::Editor,
     editor::ViMode,
     keymap::{Action, Keymap, Mode, Out},
@@ -54,6 +55,8 @@ enum Pending {
     Endpoints,
     Pin,
     RefreshPin,
+    Subagents,
+    OpenSubagent(NodeId),
     Complete {
         word: Word,
         text: String,
@@ -66,6 +69,43 @@ pub enum Local {
         text: String,
         result: Result<Submitted, String>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelTarget {
+    Main,
+    Subagent,
+}
+
+pub struct ModelChoice<'a> {
+    pub choice: SubagentModel,
+    pub info: Option<&'a ModelInfo>,
+}
+
+#[derive(Default)]
+struct Progress {
+    turns: HashSet<NodeId>,
+    last: Option<NodeSummary>,
+}
+
+impl Progress {
+    fn note(&mut self, summary: &NodeSummary) {
+        if summary.kind == NodeKind::Turn {
+            self.turns.insert(summary.id.clone());
+        }
+        let newer = self.last.as_ref().is_none_or(|last| {
+            last.id == summary.id || (summary.created_at, &summary.id) >= (last.created_at, &last.id)
+        });
+        if newer {
+            self.last = Some(summary.clone());
+        }
+    }
+}
+
+struct Back {
+    cursor: Option<NodeId>,
+    follow: bool,
+    generation: Option<String>,
 }
 
 pub struct CommandMenu {
@@ -186,9 +226,14 @@ pub struct App {
     pub thinking: String,
     pub daybreak: Option<Daybreak>,
     last_daybreak: Daybreak,
+    pub subagent_model: SubagentModel,
+    pub model_target: ModelTarget,
     pub model_filter: String,
     pub model_sel: usize,
     model_return: Mode,
+    task_roots: HashMap<TaskKey, NodeId>,
+    progress: HashMap<NodeId, Progress>,
+    back: Vec<Back>,
     pub pins: HashMap<String, Pin>,
     pub endpoints: Vec<EndpointRow>,
     pub endpoint_model: String,
@@ -208,6 +253,7 @@ impl App {
         default_mode: SandboxMode,
         model: String,
         daybreak: Option<Daybreak>,
+        subagent_model: SubagentModel,
     ) -> App {
         App {
             conn,
@@ -249,9 +295,14 @@ impl App {
             thinking: DEFAULT_THINKING.to_string(),
             daybreak,
             last_daybreak: daybreak.unwrap_or(Daybreak::Blue),
+            subagent_model,
+            model_target: ModelTarget::Main,
             model_filter: String::new(),
             model_sel: 0,
             model_return: Mode::Insert,
+            task_roots: HashMap::new(),
+            progress: HashMap::new(),
+            back: vec![],
             pins: HashMap::new(),
             endpoints: vec![],
             endpoint_model: String::new(),
@@ -296,10 +347,13 @@ impl App {
     }
 
     fn viewed_generation(&self) -> Option<String> {
-        let last = self.conv.nodes.last()?;
+        let leaf = match self.conv.spawned_by() {
+            Some(spawn) => &spawn.turn_id,
+            None => &self.conv.nodes.last()?.id,
+        };
         self.gens
             .values()
-            .find(|g| g.leaf_node_id == last.id)
+            .find(|g| &g.leaf_node_id == leaf)
             .map(|g| g.id.clone())
     }
 
@@ -727,6 +781,9 @@ impl App {
                         self.cache.children.insert(parent, ids);
                     }
                     (CacheKey::Exchange(id), Ok(Response::Exchange(view))) => {
+                        for s in &view.chain {
+                            self.note_progress(s);
+                        }
                         let ex = Exchange {
                             chain: view.chain.iter().map(|s| s.id.clone()).collect(),
                             forks: view.forks.iter().map(|s| s.id.clone()).collect(),
@@ -771,7 +828,38 @@ impl App {
                 }
                 if self.cursor.as_ref() == Some(&id) {
                     self.conv.set(Some(id), nodes);
+                    self.sync_tasks();
                 }
+            }
+            (Pending::Subagents, Ok(Response::Summaries(roots))) => {
+                for root in roots {
+                    if let Some(spawn) = &root.spawned_by {
+                        self.task_roots.insert(
+                            (spawn.turn_id.clone(), spawn.call_id.clone()),
+                            root.id.clone(),
+                        );
+                    }
+                    let id = root.id.clone();
+                    self.cache.put(root);
+                    self.track_subagent(&id);
+                }
+            }
+            (Pending::OpenSubagent(root), Ok(Response::Exchange(view))) => {
+                for s in &view.chain {
+                    self.note_progress(s);
+                }
+                let leaf = view.chain.last().map_or(root.clone(), |s| s.id.clone());
+                let running = view.chain.last().is_some_and(|s| s.status.is_running())
+                    || self
+                        .conv
+                        .task_calls()
+                        .iter()
+                        .any(|c| c.pending && self.task_roots.get(&(c.turn_id.clone(), c.call_id.clone())) == Some(&root));
+                for summary in view.chain.into_iter().chain(view.forks) {
+                    self.cache.put(summary);
+                }
+                self.set_cursor(Some(leaf), running);
+                self.set_mode(Mode::Normal);
             }
             (Pending::Search, Ok(Response::Summaries(hits))) => {
                 for s in &hits {
@@ -821,6 +909,7 @@ impl App {
         match event {
             Event::NodeCreated(node) => self.on_created(node),
             Event::NodeUpdated(node) => {
+                self.note_progress(&node.summary());
                 self.cache.put(node.summary());
                 self.track(&node);
                 self.conv.update(node);
@@ -861,7 +950,16 @@ impl App {
     }
 
     fn on_created(&mut self, node: Node) {
-        if let Some(list) = self.cache.children.get_mut(&node.parent_id)
+        if let Some(spawn) = &node.spawned_by {
+            self.task_roots.insert(
+                (spawn.turn_id.clone(), spawn.call_id.clone()),
+                node.id.clone(),
+            );
+            self.progress.entry(node.id.clone()).or_default();
+        }
+        self.note_progress(&node.summary());
+        if node.spawned_by.is_none()
+            && let Some(list) = self.cache.children.get_mut(&node.parent_id)
             && !list.contains(&node.id)
         {
             list.push(node.id.clone());
@@ -1084,27 +1182,53 @@ impl App {
         self.models.iter().find(|m| m.key() == self.model)
     }
 
-    pub fn model_matches(&self) -> Vec<&ModelInfo> {
+    pub fn subagent_model_info(&self) -> Option<&ModelInfo> {
+        match self.subagent_model.key() {
+            Some(key) => self.models.iter().find(|m| m.key() == key),
+            None => self.current_model(),
+        }
+    }
+
+    pub fn model_matches(&self) -> Vec<ModelChoice<'_>> {
         let filter = self.model_filter.to_lowercase();
-        self.models
-            .iter()
-            .filter(|m| {
-                let key = m.key().to_lowercase();
-                filter.split_whitespace().all(|term| key.contains(term))
-            })
+        let matches = |key: &str| {
+            let key = key.to_lowercase();
+            filter.split_whitespace().all(|term| key.contains(term))
+        };
+        let inherit = (self.model_target == ModelTarget::Subagent && matches(INHERIT)).then_some(
+            ModelChoice {
+                choice: SubagentModel::Inherit,
+                info: None,
+            },
+        );
+        inherit
+            .into_iter()
+            .chain(self.models.iter().filter(|m| matches(&m.key())).map(|m| ModelChoice {
+                choice: SubagentModel::Model(m.key()),
+                info: Some(m),
+            }))
             .collect()
     }
 
-    fn open_models(&mut self) {
+    pub fn model_selected(&self) -> SubagentModel {
+        match self.model_target {
+            ModelTarget::Main => SubagentModel::Model(self.model.clone()),
+            ModelTarget::Subagent => self.subagent_model.clone(),
+        }
+    }
+
+    fn open_models(&mut self, target: ModelTarget) {
         if self.models.is_empty() {
             self.error("No models available");
             return;
         }
+        self.model_target = target;
         self.model_filter.clear();
+        let selected = self.model_selected();
         self.model_sel = self
-            .models
+            .model_matches()
             .iter()
-            .position(|m| m.key() == self.model)
+            .position(|m| m.choice == selected)
             .unwrap_or(0);
         self.model_return = self.mode;
         self.keymap.reset();
@@ -1124,10 +1248,22 @@ impl App {
     }
 
     fn pick_model(&mut self) {
-        let Some(key) = self.model_matches().get(self.model_sel).map(|m| m.key()) else {
+        let Some(choice) = self
+            .model_matches()
+            .get(self.model_sel)
+            .map(|m| m.choice.clone())
+        else {
             return;
         };
         self.close_models();
+        let key = match (self.model_target, choice) {
+            (ModelTarget::Subagent, choice) => {
+                self.set_subagent_model(choice);
+                return;
+            }
+            (ModelTarget::Main, SubagentModel::Model(key)) => key,
+            (ModelTarget::Main, SubagentModel::Inherit) => return,
+        };
         self.model = key.clone();
         self.info(format!("Model: {key}"));
         let pinned_model = self.current_model().is_some_and(routable);
@@ -1171,12 +1307,36 @@ impl App {
         self.pins.insert(change.model, change.pin);
     }
 
-    fn open_endpoints(&mut self) {
-        let Some(model) = self.current_model() else {
+    fn set_subagent_model(&mut self, choice: SubagentModel) {
+        if let Some(key) = choice.key() {
+            let Some(model) = self.models.iter().find(|m| m.key() == key) else {
+                self.error(format!("Unknown model '{key}'"));
+                return;
+            };
+            if routable(model) && !self.pins.contains_key(key) {
+                self.error(format!(
+                    "No OpenRouter provider pinned for {key}. Run /or-model subagent to pin one."
+                ));
+            }
+        }
+        self.info(format!("Subagent model: {}", choice.label()));
+        self.subagent_model = choice;
+    }
+
+    fn open_endpoints(&mut self, target: ModelTarget) {
+        let model = match target {
+            ModelTarget::Main => self.current_model(),
+            ModelTarget::Subagent => self.subagent_model_info(),
+        };
+        let Some(model) = model else {
             return;
         };
         if model.provider != OPENROUTER {
-            self.error("/or-model: select an OpenRouter model first.");
+            let which = match target {
+                ModelTarget::Main => "an OpenRouter model",
+                ModelTarget::Subagent => "an OpenRouter subagent model",
+            };
+            self.error(format!("/or-model: select {which} first."));
             return;
         }
         let key = model.key();
@@ -1377,7 +1537,11 @@ impl App {
                 }
             }
             Action::CancelSearch => self.set_mode(Mode::Graph),
-            Action::OpenModels => self.open_models(),
+            Action::OpenModels => self.open_models(ModelTarget::Main),
+            Action::ToggleSubagent => match self.conv.spawned_by() {
+                Some(_) => self.open_parent(),
+                None => self.open_subagent(None),
+            },
             Action::PickModel => self.pick_model(),
             Action::CancelModels => self.close_models(),
             Action::ModelNext => self.move_model(1),
@@ -1417,6 +1581,20 @@ impl App {
         let Some(hit) = self.hits.get(self.hit_idx) else {
             return;
         };
+        if hit.spawned_by.is_some() {
+            let msg = format!(
+                "Match {}/{} is in a subagent: {}",
+                self.hit_idx + 1,
+                self.hits.len(),
+                hit.label
+            );
+            let id = hit.id.clone();
+            self.push_back();
+            self.set_cursor(Some(id), false);
+            self.set_mode(Mode::Normal);
+            self.info(msg);
+            return;
+        }
         let target = if self.detailed {
             hit.id.clone()
         } else {
@@ -1516,6 +1694,156 @@ impl App {
             self.set_cursor(Some(sel), s.status.is_running());
             self.set_mode(Mode::Normal);
         }
+    }
+
+    fn sync_tasks(&mut self) {
+        let mut missing = HashSet::new();
+        for call in self.conv.task_calls() {
+            let key = (call.turn_id.clone(), call.call_id.clone());
+            match call.subagent {
+                Some(root) => {
+                    self.task_roots.insert(key, root);
+                }
+                None if call.pending && !self.task_roots.contains_key(&key) => {
+                    missing.insert(call.turn_id);
+                }
+                None => {}
+            }
+        }
+        for turn in missing {
+            self.send(Request::Subagents { turn }, Pending::Subagents);
+        }
+    }
+
+    fn note_progress(&mut self, summary: &NodeSummary) {
+        if let Some(progress) = self.progress.get_mut(&summary.exchange_root_id) {
+            progress.note(summary);
+        }
+    }
+
+    fn track_subagent(&mut self, root: &NodeId) {
+        if self.progress.contains_key(root) {
+            return;
+        }
+        self.progress.insert(root.clone(), Progress::default());
+        self.cache.invalidate(CacheKey::Exchange(root.clone()));
+        self.exchange(root);
+    }
+
+    pub fn task_progress(&mut self) -> Tasks {
+        let mut tasks = Tasks::new();
+        for call in self.conv.task_calls().into_iter().filter(|c| c.pending) {
+            let key = (call.turn_id, call.call_id);
+            let Some(root) = self.task_roots.get(&key).cloned() else {
+                continue;
+            };
+            let Some(progress) = self.progress.get(&root) else {
+                self.track_subagent(&root);
+                continue;
+            };
+            let last = progress.last.as_ref();
+            let activity = last.map_or(String::new(), |s| {
+                if let Some(tool) = s.tools.iter().rev().find(|t| t.state == ToolState::Pending) {
+                    tool.label.clone()
+                } else if s.kind == NodeKind::Turn && s.label.is_empty() {
+                    "thinking".to_string()
+                } else if s.kind == NodeKind::Turn {
+                    s.label.clone()
+                } else {
+                    String::new()
+                }
+            });
+            tasks.insert(
+                key,
+                TaskProgress {
+                    turns: progress.turns.len(),
+                    activity,
+                },
+            );
+        }
+        tasks
+    }
+
+    fn push_back(&mut self) {
+        let generation = match self.conv.spawned_by() {
+            Some(_) => None,
+            None => self.viewed_generation(),
+        };
+        self.back.push(Back {
+            cursor: self.cursor.clone(),
+            follow: self.follow,
+            generation,
+        });
+    }
+
+    fn open_subagent(&mut self, number: Option<usize>) {
+        let calls = self.conv.task_calls();
+        if calls.is_empty() {
+            self.error("No subagents in this conversation");
+            return;
+        }
+        let call = match number {
+            Some(n) => match calls.get(n - 1) {
+                Some(call) => call,
+                None => {
+                    self.error(format!(
+                        "No subagent #{n}; this conversation has {}",
+                        calls.len()
+                    ));
+                    return;
+                }
+            },
+            None => calls
+                .iter()
+                .rev()
+                .find(|c| c.pending)
+                .unwrap_or(calls.last().unwrap()),
+        };
+        let key = (call.turn_id.clone(), call.call_id.clone());
+        let Some(root) = call
+            .subagent
+            .clone()
+            .or_else(|| self.task_roots.get(&key).cloned())
+        else {
+            self.info("Subagent is starting…");
+            return;
+        };
+        if self.conv.spawned_by().is_none() {
+            self.push_back();
+        }
+        self.send(
+            Request::Exchange {
+                user_id: root.clone(),
+            },
+            Pending::OpenSubagent(root),
+        );
+    }
+
+    fn open_parent(&mut self) {
+        let Some(spawn) = self.conv.spawned_by().cloned() else {
+            self.error("Not viewing a subagent");
+            return;
+        };
+        let (cursor, follow) = match self.back.pop() {
+            Some(Back {
+                generation: Some(generation),
+                cursor,
+                ..
+            }) => match self.gens.get(&generation) {
+                Some(g) => (Some(g.leaf_node_id.clone()), true),
+                None => (
+                    self.finished_leaf.get(&generation).cloned().or(cursor),
+                    false,
+                ),
+            },
+            Some(back) => (back.cursor, back.follow),
+            None => {
+                let running = self.gens.values().any(|g| g.leaf_node_id == spawn.turn_id);
+                (Some(spawn.turn_id), running)
+            }
+        };
+        self.set_cursor(cursor, follow);
+        self.set_mode(Mode::Normal);
     }
 
     fn new_conversation(&mut self) {
@@ -1648,10 +1976,35 @@ impl App {
                 self.new_conversation();
             }
             "new" => self.error("/new takes no arguments"),
-            "or-model" if args.is_empty() => self.open_endpoints(),
-            "or-model" => self.error("/or-model takes no arguments"),
+            "or-model" if args.is_empty() => self.open_endpoints(ModelTarget::Main),
+            "or-model" if args == ["subagent"] => self.open_endpoints(ModelTarget::Subagent),
+            "or-model" => self.error("/or-model takes no arguments, or 'subagent'"),
             "daybreak" => self.set_daybreak(&args),
+            "subagent-model" | "subagent" | "parent" => {
+                self.editor.take();
+                self.subagent_command(name, &args);
+            }
             _ => self.error(format!("Unknown command: /{name}")),
+        }
+    }
+
+    fn subagent_command(&mut self, name: &str, args: &[&str]) {
+        match name {
+            "subagent-model" => match args {
+                [] => self.open_models(ModelTarget::Subagent),
+                [key] => self.set_subagent_model(SubagentModel::parse(key)),
+                _ => self.error("/subagent-model takes at most one argument: inherit or <provider>/<id>"),
+            },
+            "subagent" => match args {
+                [] => self.open_subagent(None),
+                [n] => match n.parse::<usize>() {
+                    Ok(n) if n > 0 => self.open_subagent(Some(n)),
+                    _ => self.error(format!("Invalid subagent number '{n}'")),
+                },
+                _ => self.error("/subagent takes at most one argument: the task number"),
+            },
+            _ if args.is_empty() => self.open_parent(),
+            _ => self.error("/parent takes no arguments"),
         }
     }
 
@@ -1662,6 +2015,10 @@ impl App {
         }
         if let Some(rest) = input.strip_prefix('/') {
             self.command(rest);
+            return;
+        }
+        if self.conv.spawned_by().is_some() {
+            self.error("Subagent conversations are read-only; press ctrl+g or run /parent to return");
             return;
         }
         if let Some(generation) = self.viewed_generation() {
@@ -1707,6 +2064,7 @@ impl App {
         let model = self.model.clone();
         let thinking = self.effective_thinking();
         let daybreak = self.daybreak;
+        let subagent_model = self.subagent_model.clone();
         tokio::spawn(async move {
             let request = Request::Submit {
                 parent,
@@ -1715,6 +2073,7 @@ impl App {
                 model,
                 thinking,
                 daybreak,
+                subagent_model,
             };
             let result = match conn.request(request).await {
                 Ok(Response::Submitted(submitted)) => Ok(submitted),

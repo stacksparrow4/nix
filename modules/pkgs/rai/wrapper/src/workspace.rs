@@ -22,6 +22,10 @@ impl Profile {
     pub fn web_search(self) -> bool {
         self != Profile::Bare
     }
+
+    pub fn subagents(self) -> bool {
+        self == Profile::Standard
+    }
 }
 
 pub struct Workspace {

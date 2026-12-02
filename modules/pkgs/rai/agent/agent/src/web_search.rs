@@ -34,11 +34,7 @@ pub fn tool() -> Tool {
 }
 
 fn result(content: impl Into<String>, is_error: bool) -> ToolResult {
-    ToolResult {
-        content: content.into(),
-        is_error,
-        duration_ms: None,
-    }
+    ToolResult::new(content, is_error)
 }
 
 pub async fn run(bx: &Path, args: &Value, cancel: &CancellationToken) -> (ToolResult, ToolEnd) {

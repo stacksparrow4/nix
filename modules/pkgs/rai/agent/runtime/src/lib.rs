@@ -2,6 +2,7 @@ mod complete;
 mod pins;
 mod sandboxes;
 mod server;
+mod subagent;
 mod writer;
 
 use std::{
@@ -11,25 +12,30 @@ use std::{
 };
 
 use async_trait::async_trait;
-use rai_agent::{Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash};
-use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, routable};
+use rai_agent::{
+    Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash, task::Spawner,
+};
+use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, SubagentModel, routable};
 use rai_protocol::{Completion, CostChange, Event, QueueKind, Queued, SandboxInfo, Submitted};
 use rai_sandbox::Sandbox;
 use rai_tree::{
     Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store, UserBash,
     UserPayload, new_id, now_ms,
 };
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::{Notify, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 
 pub use server::serve;
 use pins::Pins;
 use sandboxes::SandboxPool;
+use subagent::SubagentSpawner;
 use writer::{ReadPool, Writer};
 
 const EVENT_CAPACITY: usize = 1024;
 const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_TURNS: usize = 200;
+const SUBAGENT_MAX_TURNS: usize = 50;
+const SUBAGENT_SLOTS: usize = 4;
 const OTHER_SESSION: &str =
     "Earlier turns ran in another session sandbox; their files are not available here";
 
@@ -48,20 +54,28 @@ impl Running {
     }
 }
 
-struct Launch {
-    sandbox: Arc<dyn Sandbox>,
-    sandbox_id: String,
-    mode: SandboxMode,
+struct ModelLaunch {
     model: ModelInfo,
     thinking: String,
     pin: Option<String>,
     daybreak: Option<Daybreak>,
 }
 
+struct Launch {
+    sandbox: Arc<dyn Sandbox>,
+    sandbox_id: String,
+    mode: SandboxMode,
+    main: ModelLaunch,
+    subagent: ModelLaunch,
+}
+
 struct Inner {
     workspace: String,
     system_prompt: String,
+    subagent_system_prompt: String,
     agent: Agent,
+    subagent: Agent,
+    subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
     default_model: String,
     allowed: Option<Vec<String>>,
@@ -85,6 +99,7 @@ impl Runtime {
         sandbox_dir: PathBuf,
         workspace: String,
         system_prompt: String,
+        subagent_system_prompt: String,
         tools: Tools,
         bridge: Bridge,
         default_model: String,
@@ -102,14 +117,24 @@ impl Runtime {
         let sandboxes = SandboxPool::new(sandbox_dir, events.clone(), tools.bash);
         tokio::spawn(sandboxes.clone().run());
 
+        let subagent_tools = Tools {
+            task: false,
+            ..tools.clone()
+        };
         Ok(Runtime {
             inner: Arc::new(Inner {
                 workspace,
                 system_prompt,
+                subagent_system_prompt,
                 agent: Agent {
                     max_turns: MAX_TURNS,
                     tools,
                 },
+                subagent: Agent {
+                    max_turns: SUBAGENT_MAX_TURNS,
+                    tools: subagent_tools,
+                },
+                subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,
                 default_model,
                 allowed,
@@ -322,20 +347,20 @@ impl Runtime {
         model: String,
         thinking: String,
         daybreak: Option<Daybreak>,
+        subagent_model: SubagentModel,
     ) -> Result<Submitted, String> {
-        if !self.allowed(&model) {
-            return Err(format!("Model '{model}' is not in this project's models-list"));
-        }
-        let model = self.inner.bridge.model(&model)?;
-        let thinking = model.clamp_thinking(&thinking);
-        let daybreak = daybreak.filter(|_| model.supports_daybreak());
-        let key = model.key();
-        let pin = self.inner.pins.lock().unwrap().get(&key).map(|p| p.tag.clone());
-        if routable(&model) && pin.is_none() {
-            return Err(format!(
-                "No OpenRouter provider pinned for {key}. Run /or-model to pin one."
-            ));
-        }
+        let main = self.resolve_model(&model, &thinking, daybreak, "")?;
+        let subagent = match subagent_model.key() {
+            Some(key) if self.inner.agent.tools.task => {
+                self.resolve_model(key, &thinking, daybreak, " (subagent model)")?
+            }
+            _ => ModelLaunch {
+                model: main.model.clone(),
+                thinking: main.thinking.clone(),
+                pin: main.pin.clone(),
+                daybreak: main.daybreak,
+            },
+        };
         let (sandbox, mode) = self.inner.sandboxes.get(conn, &sandbox_id)?;
 
         let notice = if mode == SandboxMode::Session {
@@ -348,10 +373,8 @@ impl Runtime {
             sandbox,
             sandbox_id,
             mode,
-            model,
-            thinking,
-            pin,
-            daybreak,
+            main,
+            subagent,
         };
         let (user, generation, cancel) = self
             .start_generation(parent, text, None, &launch, VecDeque::new())
@@ -365,6 +388,36 @@ impl Runtime {
             user,
             generation,
             notice,
+        })
+    }
+
+    fn resolve_model(
+        &self,
+        key: &str,
+        thinking: &str,
+        daybreak: Option<Daybreak>,
+        role: &str,
+    ) -> Result<ModelLaunch, String> {
+        if !self.allowed(key) {
+            return Err(format!(
+                "Model '{key}'{role} is not in this project's models-list"
+            ));
+        }
+        let model = self.inner.bridge.model(key)?;
+        let thinking = model.clamp_thinking(thinking);
+        let daybreak = daybreak.filter(|_| model.supports_daybreak());
+        let key = model.key();
+        let pin = self.inner.pins.lock().unwrap().get(&key).map(|p| p.tag.clone());
+        if routable(&model) && pin.is_none() {
+            return Err(format!(
+                "No OpenRouter provider pinned for {key}{role}. Run /or-model to pin one."
+            ));
+        }
+        Ok(ModelLaunch {
+            model,
+            thinking,
+            pin,
+            daybreak,
         })
     }
 
@@ -385,7 +438,7 @@ impl Runtime {
         let generation_model = if bash.is_some() {
             bash::NAME.to_string()
         } else {
-            launch.model.key()
+            launch.main.model.key()
         };
 
         let id = new_id();
@@ -400,6 +453,7 @@ impl Runtime {
                     exchange_root_id: id.clone(),
                     fork_kind,
                     created_at: now_ms(),
+                    spawned_by: None,
                 },
                 None,
             )
@@ -567,11 +621,16 @@ impl Runtime {
             } else {
                 let store = LocalStore {
                     rt: self.clone(),
-                    generation: generation.id.clone(),
+                    generation: Some(generation.id.clone()),
                     leaf: Mutex::new(generation.leaf_node_id.clone()),
                 };
                 let id = generation.id.clone();
                 let steer_pending = || self.steer_pending(&id);
+                let spawner = SubagentSpawner {
+                    rt: &self,
+                    launch: &launch,
+                };
+                let main = &launch.main;
                 let outcome = self
                     .inner
                     .agent
@@ -580,13 +639,14 @@ impl Runtime {
                             store: &store,
                             sandbox: &*launch.sandbox,
                             bridge: &self.inner.bridge,
-                            model: &launch.model,
-                            thinking: &launch.thinking,
+                            model: &main.model,
+                            thinking: &main.thinking,
                             system_prompt: &self.inner.system_prompt,
-                            pin: launch.pin.as_deref(),
-                            daybreak: launch.daybreak,
+                            pin: main.pin.as_deref(),
+                            daybreak: main.daybreak,
                             cancel: &cancel,
                             steer_pending: &steer_pending,
+                            spawner: self.inner.agent.tools.task.then_some(&spawner as &dyn Spawner),
                         },
                         &generation.root_user_id,
                     )
@@ -657,7 +717,7 @@ impl Runtime {
 
 struct LocalStore {
     rt: Runtime,
-    generation: String,
+    generation: Option<String>,
     leaf: Mutex<NodeId>,
 }
 
@@ -670,7 +730,7 @@ impl TurnStore for LocalStore {
 
     async fn insert_turn(&self, node: &Node) -> Result<(), String> {
         self.rt
-            .insert_node(node.clone(), Some(self.generation.clone()))
+            .insert_node(node.clone(), self.generation.clone())
             .await?;
         *self.leaf.lock().unwrap() = node.id.clone();
         Ok(())

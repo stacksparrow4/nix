@@ -137,3 +137,45 @@ impl ModelInfo {
         }
     }
 }
+
+pub const INHERIT: &str = "inherit";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum SubagentModel {
+    #[default]
+    Inherit,
+    Model(String),
+}
+
+impl SubagentModel {
+    pub fn parse(s: &str) -> SubagentModel {
+        match s {
+            INHERIT => SubagentModel::Inherit,
+            key => SubagentModel::Model(key.to_string()),
+        }
+    }
+
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            SubagentModel::Inherit => None,
+            SubagentModel::Model(key) => Some(key),
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        self.key().unwrap_or(INHERIT)
+    }
+}
+
+impl From<String> for SubagentModel {
+    fn from(s: String) -> SubagentModel {
+        SubagentModel::parse(&s)
+    }
+}
+
+impl From<SubagentModel> for String {
+    fn from(m: SubagentModel) -> String {
+        m.label().to_string()
+    }
+}

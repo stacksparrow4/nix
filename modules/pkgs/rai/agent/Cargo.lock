@@ -1169,6 +1169,7 @@ name = "rai-agent"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "futures",
  "rai-ai",
  "rai-sandbox",
  "rai-tree",

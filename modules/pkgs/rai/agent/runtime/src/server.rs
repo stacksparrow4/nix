@@ -11,7 +11,7 @@ use rai_protocol::{
     ClientMsg, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg,
     write_msg,
 };
-use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode};
+use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode, SpawnRef};
 use tokio::{
     io::BufReader,
     net::{UnixListener, UnixStream},
@@ -173,9 +173,31 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             Ok(Response::Summaries(summaries(nodes)))
         }
         Request::Node { id } => Ok(Response::Node(rt.read(move |s| s.node(&id)).await?)),
-        Request::Search { query } => {
-            let nodes = rt.read(move |s| s.search(&query, SEARCH_LIMIT)).await?;
+        Request::Subagents { turn } => {
+            let nodes = rt.read(move |s| s.subagents_of(&turn)).await?;
             Ok(Response::Summaries(summaries(nodes)))
+        }
+        Request::Search { query } => {
+            let hits = rt
+                .read(move |s| {
+                    let mut roots: HashMap<String, Option<SpawnRef>> = HashMap::new();
+                    let mut hits = vec![];
+                    for node in s.search(&query, SEARCH_LIMIT)? {
+                        let mut summary = node.summary();
+                        if summary.spawned_by.is_none() && node.exchange_root_id != node.id {
+                            let root = node.exchange_root_id.clone();
+                            if !roots.contains_key(&root) {
+                                let spawn = s.node(&root)?.and_then(|r| r.spawned_by);
+                                roots.insert(root.clone(), spawn);
+                            }
+                            summary.spawned_by = roots[&root].clone();
+                        }
+                        hits.push(summary);
+                    }
+                    Ok(hits)
+                })
+                .await?;
+            Ok(Response::Summaries(hits))
         }
         Request::Attach { session } => Ok(Response::Sandboxes(rt.attach(conn, session).await?)),
         Request::Submit {
@@ -185,9 +207,19 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             model,
             thinking,
             daybreak,
+            subagent_model,
         } => Ok(Response::Submitted(
-            rt.submit(conn, parent, text, sandbox, model, thinking, daybreak)
-                .await?,
+            rt.submit(
+                conn,
+                parent,
+                text,
+                sandbox,
+                model,
+                thinking,
+                daybreak,
+                subagent_model,
+            )
+            .await?,
         )),
         Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),
         Request::Queue {

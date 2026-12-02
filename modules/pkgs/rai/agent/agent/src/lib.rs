@@ -1,4 +1,5 @@
 pub mod bash;
+pub mod task;
 pub mod web_search;
 
 use std::{
@@ -7,6 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::{StreamExt, stream::FuturesUnordered};
 use rai_ai::{
     AssistantMessage, Bridge, Daybreak, ModelInfo, StopReason, StreamEvent, StreamRequest, Tool,
 };
@@ -38,7 +40,7 @@ pub enum Outcome {
 
 pub const SANDBOX_GONE: &str = "sandbox exited";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ToolEnd {
     Done,
     Aborted,
@@ -49,6 +51,7 @@ pub enum ToolEnd {
 pub struct Tools {
     pub bash: bool,
     pub web_search: Option<PathBuf>,
+    pub task: bool,
 }
 
 impl Tools {
@@ -59,6 +62,9 @@ impl Tools {
         }
         if self.web_search.is_some() {
             tools.push(web_search::tool());
+        }
+        if self.task {
+            tools.push(task::tool());
         }
         tools
     }
@@ -81,6 +87,7 @@ pub struct RunContext<'a> {
     pub daybreak: Option<Daybreak>,
     pub cancel: &'a CancellationToken,
     pub steer_pending: &'a (dyn Fn() -> bool + Sync),
+    pub spawner: Option<&'a dyn task::Spawner>,
 }
 
 struct Call {
@@ -152,7 +159,6 @@ impl Agent {
     async fn run_inner(&self, ctx: &RunContext<'_>, user_id: &str) -> Result<Outcome, String> {
         let RunContext {
             store,
-            sandbox,
             model,
             thinking,
             system_prompt,
@@ -200,6 +206,7 @@ impl Agent {
                 exchange_root_id,
                 fork_kind: None,
                 created_at: now_ms(),
+                spawned_by: None,
             };
             store.insert_turn(&node).await?;
 
@@ -239,19 +246,22 @@ impl Agent {
             node.stop_reason = Some(StopReason::ToolUse);
             store.update_turn(&node).await?;
 
-            for call in calls {
+            let mut rest = calls.as_slice();
+            while !rest.is_empty() {
                 if cancel.is_cancelled() {
                     finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
                     store.update_turn(&node).await?;
                     return Ok(Outcome::Aborted);
                 }
 
-                let started = Instant::now();
-                let (mut result, end) = self.run_tool(sandbox, &call, cancel).await;
-                result.duration_ms = Some(started.elapsed().as_millis() as u64);
-                turn(&mut node).tool_results.insert(call.id, result);
+                let len = match rest[0].name == task::NAME {
+                    true => rest.iter().take_while(|c| c.name == task::NAME).count(),
+                    false => 1,
+                };
+                let (batch, tail) = rest.split_at(len);
+                rest = tail;
 
-                match end {
+                match self.run_batch(ctx, &mut node, batch).await? {
                     ToolEnd::Done => {}
                     ToolEnd::Aborted => {
                         finalize(&mut node, NodeStatus::Aborted, StopReason::Aborted, None);
@@ -270,8 +280,6 @@ impl Agent {
                         return Ok(Outcome::Error(error));
                     }
                 }
-
-                store.update_turn(&node).await?;
             }
 
             node.status = NodeStatus::Complete;
@@ -376,34 +384,60 @@ impl Agent {
         })
     }
 
+    async fn run_batch(
+        &self,
+        ctx: &RunContext<'_>,
+        node: &mut Node,
+        batch: &[Call],
+    ) -> Result<ToolEnd, String> {
+        let turn_id = node.id.clone();
+        let mut pending: FuturesUnordered<_> = batch
+            .iter()
+            .map(|call| {
+                let turn_id = &turn_id;
+                async move {
+                    let started = Instant::now();
+                    let (mut result, end) = self.run_tool(ctx, turn_id, call).await;
+                    result.duration_ms = Some(started.elapsed().as_millis() as u64);
+                    (call.id.clone(), result, end)
+                }
+            })
+            .collect();
+
+        let mut worst = ToolEnd::Done;
+        while let Some((id, result, end)) = pending.next().await {
+            turn(node).tool_results.insert(id, result);
+            worst = worst.max(end);
+            if end == ToolEnd::Done {
+                ctx.store.update_turn(node).await?;
+            }
+        }
+        Ok(worst)
+    }
+
     async fn run_tool(
         &self,
-        sandbox: &dyn Sandbox,
+        ctx: &RunContext<'_>,
+        turn_id: &str,
         call: &Call,
-        cancel: &CancellationToken,
     ) -> (ToolResult, ToolEnd) {
         if let Some(error) = &call.error {
-            return (
-                ToolResult {
-                    content: error.clone(),
-                    is_error: true,
-                    duration_ms: None,
-                },
-                ToolEnd::Done,
-            );
+            return (ToolResult::new(error.clone(), true), ToolEnd::Done);
         }
-        match (call.name.as_str(), &self.tools.web_search) {
-            (bash::NAME, _) if self.tools.bash => {
-                let out = bash::run(sandbox, &call.arguments, cancel).await;
+        let cancel = ctx.cancel;
+        match (call.name.as_str(), &self.tools.web_search, ctx.spawner) {
+            (bash::NAME, _, _) if self.tools.bash => {
+                let out = bash::run(ctx.sandbox, &call.arguments, cancel).await;
                 (out.result, out.end)
             }
-            (web_search::NAME, Some(bx)) => web_search::run(bx, &call.arguments, cancel).await,
-            (other, _) => (
-                ToolResult {
-                    content: format!("Unknown tool: {other}"),
-                    is_error: true,
-                    duration_ms: None,
-                },
+            (web_search::NAME, Some(bx), _) => {
+                web_search::run(bx, &call.arguments, cancel).await
+            }
+            (task::NAME, _, Some(spawner)) if self.tools.task => {
+                task::run(spawner, turn_id, &call.id, &call.arguments, cancel).await
+            }
+            (other, _, _) => (
+                ToolResult::new(format!("Unknown tool: {other}"), true),
                 ToolEnd::Done,
             ),
         }

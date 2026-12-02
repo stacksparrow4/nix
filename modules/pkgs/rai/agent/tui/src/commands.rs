@@ -16,6 +16,18 @@ pub const COMMANDS: &[Command] = &[
         name: "daybreak",
         description: "Toggle Daybreak, or set it with blue, red or off",
     },
+    Command {
+        name: "subagent-model",
+        description: "Pick the subagent model, or set it with inherit or <provider>/<id>",
+    },
+    Command {
+        name: "subagent",
+        description: "Open subagent #n of this conversation (default: the latest)",
+    },
+    Command {
+        name: "parent",
+        description: "Return from a subagent to its parent conversation",
+    },
 ];
 
 pub fn matching(query: &str) -> Vec<&'static Command> {

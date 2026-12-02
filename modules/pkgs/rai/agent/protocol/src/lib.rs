@@ -1,5 +1,6 @@
 pub use rai_ai::{
-    DEFAULT_THINKING, Daybreak, EndpointRow, ModelInfo, OPENROUTER, Pin, ROUTING_API, routable,
+    DEFAULT_THINKING, Daybreak, EndpointRow, INHERIT, ModelInfo, OPENROUTER, Pin, ROUTING_API,
+    SubagentModel, routable,
 };
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -19,6 +20,7 @@ pub enum Request {
     Path { node: NodeId },
     PathSummaries { node: NodeId },
     Node { id: NodeId },
+    Subagents { turn: NodeId },
     Search { query: String },
     Attach { session: Option<String> },
     Submit {
@@ -28,6 +30,8 @@ pub enum Request {
         model: String,
         thinking: String,
         daybreak: Option<Daybreak>,
+        #[serde(default)]
+        subagent_model: SubagentModel,
     },
     Abort { generation: String },
     Queue {

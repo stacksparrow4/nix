@@ -20,7 +20,7 @@ use crate::{
     config,
     flags::Mode,
     project_config::{self, Project},
-    prompt::system_prompt,
+    prompt::{subagent_system_prompt, system_prompt},
     sandbox, signals,
     volumes::{VolAccess, VolType, home_volume, pi_volume, volume},
     workspace::{self, Profile, Workspace},
@@ -240,9 +240,15 @@ pub fn run() -> Result<(), String> {
             workspace.cwd.is_some(),
             project.agents_md.as_deref(),
         ),
+        "subagent_system_prompt": subagent_system_prompt(
+            workspace.profile,
+            workspace.cwd.is_some(),
+            project.agents_md.as_deref(),
+        ),
         "pi_bridge": pi_bridge,
         "bash": workspace.profile.sandboxed(),
         "web_search": bx,
+        "subagents": workspace.profile.subagents(),
         "models": models,
     });
     fs::write(&config_path, config.to_string())

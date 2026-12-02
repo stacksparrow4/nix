@@ -49,6 +49,10 @@ pub struct Args {
     #[arg(short, long)]
     model: Option<String>,
 
+    /// Model for subagents, as <provider>/<id>, or "inherit" to use the main model
+    #[arg(long, value_name = "MODEL", conflicts_with_all = ["search", "bare"])]
+    subagent_model: Option<String>,
+
     /// Start with Daybreak on for OpenAI models (blue unless --daybreak=red)
     #[arg(
         long,

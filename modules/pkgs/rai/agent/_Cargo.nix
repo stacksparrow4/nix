@@ -3566,6 +3566,10 @@ rec {
             packageId = "async-trait";
           }
           {
+            name = "futures";
+            packageId = "futures";
+          }
+          {
             name = "rai-ai";
             packageId = "rai-ai";
           }
