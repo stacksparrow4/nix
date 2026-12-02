@@ -61,6 +61,7 @@ struct GNode {
     depth: usize,
     body: Vec<Line<'static>>,
     edge: Option<String>,
+    spawned: bool,
     loading: bool,
     sw: usize,
     cx: usize,
@@ -180,6 +181,17 @@ fn tool_mark(state: ToolState) -> Span<'static> {
     }
 }
 
+fn spawned(s: &NodeSummary) -> bool {
+    s.parent_id.is_none() && s.spawned_by.is_some()
+}
+
+fn context_cleared() -> Line<'static> {
+    Line::from(vec![
+        Span::styled("⟲ ", fg(ACCENT)),
+        Span::styled("subagent · context cleared", fg(MUTED)),
+    ])
+}
+
 fn label_rows(mark: Span<'static>, label: &str, style: Style, rows: usize) -> Vec<Line<'static>> {
     let avail = INNER.saturating_sub(width(&mark.content));
     let wrapped = crate::text::wrap(label.lines().next().unwrap_or(""), avail);
@@ -268,12 +280,16 @@ impl App {
     }
 
     fn edge_label(&self, s: &NodeSummary, parent: &NodeId) -> Option<String> {
-        if self.detailed || s.fork_kind != Some(ForkKind::Interior) {
+        let spawn = s.spawned_by.as_ref().filter(|_| spawned(s));
+        if self.detailed || (spawn.is_none() && s.fork_kind != Some(ForkKind::Interior)) {
             return None;
         }
         let pex = self.cache.exchanges.get(parent)?;
-        let fork_point = s.parent_id.as_ref()?;
+        let fork_point = s.parent_id.as_ref().or(spawn.map(|sp| &sp.turn_id))?;
         let pos = pex.chain.iter().position(|id| id == fork_point)?;
+        if spawn.is_some() {
+            return Some(format!("from turn {pos}"));
+        }
         if pos == 0 {
             return Some("after prompt".to_string());
         }
@@ -320,27 +336,31 @@ impl App {
             if nodes.len() >= MAX_NODES {
                 break;
             }
-            let (body, edge, children) = match &item {
+            let (body, edge, children, spawned) = match &item {
                 GItem::Root => {
                     let running = !self.gens.is_empty();
                     let children = self.tree_children(None).map(|c| window(c, focus, true));
-                    (self.root_body(running), None, children)
+                    (self.root_body(running), None, children, false)
                 }
                 GItem::More(n, left) => {
                     let text = if *left { format!("‹ {n} more") } else { format!("{n} more ›") };
-                    (vec![Line::from(Span::styled(text, fg(MUTED)))], None, Some(vec![]))
+                    (vec![Line::from(Span::styled(text, fg(MUTED)))], None, Some(vec![]), false)
                 }
                 GItem::Node(id) => {
                     let summary = self.cache.nodes.get(id).cloned();
                     let running = markers.contains(id);
                     let collapsed = depth == 1 && !focus.contains(id);
                     let marker = running && !summary.as_ref().is_some_and(|s| s.status.is_running());
-                    let body = match &summary {
+                    let mut body = match &summary {
                         None => vec![Line::from(Span::styled("…", fg(MUTED)))],
                         Some(s) if collapsed => self.collapsed_body(s, running),
                         Some(s) if self.detailed => self.detailed_body(s, marker),
                         Some(s) => self.compact_body(s, marker),
                     };
+                    let is_spawned = summary.as_ref().is_some_and(spawned);
+                    if is_spawned {
+                        body.insert(0, context_cleared());
+                    }
                     let edge = match (&summary, parent.map(|p| nodes[p].id.clone())) {
                         (Some(s), Some(GItem::Node(pid))) => self.edge_label(s, &pid),
                         _ => None,
@@ -350,7 +370,7 @@ impl App {
                     } else {
                         self.tree_children(Some(id)).map(|c| window(c, focus, false))
                     };
-                    (body, edge, children)
+                    (body, edge, children, is_spawned)
                 }
             };
             let idx = nodes.len();
@@ -360,6 +380,7 @@ impl App {
                 depth,
                 body,
                 edge,
+                spawned,
                 loading: children.is_none(),
                 sw: 0,
                 cx: 0,
@@ -550,7 +571,7 @@ impl App {
             }
             for &c in &n.children {
                 let child = &nodes[c];
-                grid.put(child.cx, bus + 1, '│', edge);
+                grid.put(child.cx, bus + 1, if child.spawned { '┆' } else { '│' }, edge);
                 if let Some(label) = &child.edge {
                     let max = (child.sw / 2).saturating_sub(1);
                     grid.text(child.cx + 2, bus + 1, &[Span::styled(truncate(label, max), fg(MUTED))], max);

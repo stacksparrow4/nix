@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ToolEnd;
 
-pub const NAME: &str = "task";
+pub const NAME: &str = "subagent";
 
 pub fn tool() -> Tool {
     Tool {

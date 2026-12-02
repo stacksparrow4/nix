@@ -361,10 +361,10 @@ pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
     {
         return format!("bash {}", one_line(command, max));
     }
-    if name == "task"
+    if name == "subagent"
         && let Some(prompt) = arguments.get("prompt").and_then(Value::as_str)
     {
-        return format!("task {}", one_line(prompt, max));
+        return format!("subagent {}", one_line(prompt, max));
     }
     name.to_string()
 }

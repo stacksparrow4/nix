@@ -21,10 +21,6 @@ pub const COMMANDS: &[Command] = &[
         description: "Pick the subagent model, or set it with inherit or <provider>/<id>",
     },
     Command {
-        name: "subagent",
-        description: "Open subagent #n of this conversation (default: the latest)",
-    },
-    Command {
         name: "parent",
         description: "Return from a subagent to its parent conversation",
     },

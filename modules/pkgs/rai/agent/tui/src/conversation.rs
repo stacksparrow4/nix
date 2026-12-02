@@ -20,7 +20,7 @@ use crate::{
 const BASH_PREVIEW_LINES: usize = 20;
 const TASK_TITLE_CHARS: usize = 80;
 
-pub const TASK: &str = "task";
+pub const TASK: &str = "subagent";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskProgress {
@@ -57,7 +57,6 @@ struct Cached {
     node: Node,
     view: View,
     lead: bool,
-    first_task: usize,
     lines: Vec<String>,
 }
 
@@ -65,7 +64,6 @@ struct Render<'a> {
     view: View,
     started: &'a HashMap<String, Instant>,
     tasks: &'a Tasks,
-    first_task: usize,
 }
 
 #[derive(Default)]
@@ -164,7 +162,6 @@ impl Conversation {
             }
         };
         push_notices(&mut out, 0, &mut notices);
-        let mut first_task = 0;
         for (i, node) in self.nodes.iter().enumerate() {
             let lead = !out.is_empty();
             let live = has_running_tool(node)
@@ -173,7 +170,6 @@ impl Conversation {
                 !live
                     && c.view == view
                     && c.lead == lead
-                    && c.first_task == first_task
                     && c.node == *node
             });
             match hit {
@@ -183,7 +179,6 @@ impl Conversation {
                         view,
                         started,
                         tasks,
-                        first_task,
                     };
                     let lines: Vec<String> = render_node(node, lead, &ctx)
                         .iter()
@@ -196,13 +191,11 @@ impl Conversation {
                             node: node.clone(),
                             view,
                             lead,
-                            first_task,
                             lines,
                         },
                     );
                 }
             }
-            first_task += task_count(node);
             push_notices(&mut out, i + 1, &mut notices);
         }
         push_notices(&mut out, usize::MAX, &mut notices);
@@ -219,12 +212,6 @@ fn has_running_task(node: &Node) -> bool {
         t.tool_calls()
             .iter()
             .any(|c| c.name == TASK && !t.tool_results.contains_key(c.id))
-    })
-}
-
-fn task_count(node: &Node) -> usize {
-    node.turn().map_or(0, |t| {
-        t.tool_calls().iter().filter(|c| c.name == TASK).count()
     })
 }
 
@@ -292,7 +279,6 @@ fn render_turn(node: &Node, t: &TurnPayload, ctx: &Render) -> Vec<Line<'static>>
     let view = ctx.view;
     let inner = view.width.saturating_sub(2).max(1);
     let mut out = vec![];
-    let mut task_no = ctx.first_task;
     let mut need_spacer = true;
     let blocks = t.message.blocks();
     let mut i = 0;
@@ -337,12 +323,8 @@ fn render_turn(node: &Node, t: &TurnPayload, ctx: &Render) -> Vec<Line<'static>>
             Block::ToolCall(call) => {
                 i += 1;
                 let streaming = node.status == NodeStatus::Streaming && i == blocks.len();
-                let task = (call.name == TASK).then(|| {
-                    task_no += 1;
-                    TaskBox {
-                        number: task_no,
-                        progress: ctx.tasks.get(&(node.id.clone(), call.id.to_string())),
-                    }
+                let task = (call.name == TASK).then(|| TaskBox {
+                    progress: ctx.tasks.get(&(node.id.clone(), call.id.to_string())),
                 });
                 out.push(Line::default());
                 out.extend(tool_box(
@@ -392,7 +374,6 @@ pub fn duration(ms: u64) -> String {
 }
 
 struct TaskBox<'a> {
-    number: usize,
     progress: Option<&'a TaskProgress>,
 }
 
@@ -403,8 +384,8 @@ fn tool_title(
     task: Option<&TaskBox>,
 ) -> Vec<Span<'static>> {
     let title = bold(TOOL_TITLE);
-    if let Some(task) = task {
-        let mut spans = vec![Span::styled(format!("task #{} ", task.number), title)];
+    if task.is_some() {
+        let mut spans = vec![Span::styled("subagent ", title)];
         if let Some(prompt) = arguments.get("prompt").and_then(Value::as_str) {
             spans.push(Span::styled(
                 sanitize(&rai_tree::one_line(prompt, TASK_TITLE_CHARS)),
@@ -481,13 +462,6 @@ fn tool_box(
                 ],
                 inner,
             ));
-        }
-        if running || view.expanded {
-            rows.push(Line::default());
-            rows.push(Line::from(key_hint(
-                &format!("/subagent {}", task.number),
-                "to open",
-            )));
         }
     }
 

@@ -291,7 +291,8 @@ impl Store {
         match parent {
             Some(parent) => self.query_nodes(
                 &format!(
-                    "SELECT {} FROM nodes WHERE parent_id = ?1 ORDER BY created_at, rowid",
+                    "SELECT {} FROM nodes WHERE parent_id = ?1 OR spawned_by_turn = ?1
+                     ORDER BY spawned_by_turn IS NOT NULL, created_at, rowid",
                     cols("")
                 ),
                 [parent],
@@ -332,6 +333,19 @@ impl Store {
         )
     }
 
+    pub fn graph_path(&self, id: &str) -> Result<Vec<Node>> {
+        let mut path = self.path(id)?;
+        while let Some(spawn) = path.first().and_then(|n| n.spawned_by.clone()) {
+            let mut above = self.path(&spawn.turn_id)?;
+            if above.is_empty() {
+                break;
+            }
+            above.append(&mut path);
+            path = above;
+        }
+        Ok(path)
+    }
+
     pub fn exchange_chain(&self, user_id: &str) -> Result<Vec<Node>> {
         self.query_nodes(
             &format!(
@@ -343,7 +357,7 @@ impl Store {
     }
 
     pub fn exchange_forks(&self, user_id: &str) -> Result<Vec<Node>> {
-        self.query_nodes(
+        let mut forks = self.query_nodes(
             &format!(
                 "SELECT {} FROM nodes c JOIN nodes p ON c.parent_id = p.id
                  WHERE p.exchange_root_id = ?1 AND c.kind = 'user'
@@ -351,7 +365,18 @@ impl Store {
                 cols("c.")
             ),
             [user_id],
-        )
+        )?;
+        forks.extend(self.query_nodes(
+            &format!(
+                "SELECT {} FROM nodes c JOIN nodes p ON c.spawned_by_turn = p.id
+                 WHERE p.exchange_root_id = ?1
+                 ORDER BY c.created_at, c.rowid",
+                cols("c.")
+            ),
+            [user_id],
+        )?);
+        forks.sort_by_key(|n| n.created_at);
+        Ok(forks)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Node>> {
