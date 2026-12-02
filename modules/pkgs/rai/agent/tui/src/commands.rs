@@ -9,6 +9,10 @@ pub const COMMANDS: &[Command] = &[
         description: "Start a new conversation",
     },
     Command {
+        name: "btw",
+        description: "Ask a side question in a new branch from the latest stable node",
+    },
+    Command {
         name: "or-model",
         description: "Pin an OpenRouter provider for the current model",
     },

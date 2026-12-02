@@ -1925,6 +1925,13 @@ impl App {
     }
 
     fn command(&mut self, input: &str) {
+        if let Some(question) = input
+            .strip_prefix("btw")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            self.btw(question.trim());
+            return;
+        }
         let mut parts = input.split_whitespace();
         let name = parts.next().unwrap_or("");
         let args: Vec<&str> = parts.collect();
@@ -1955,6 +1962,35 @@ impl App {
             },
             _ if args.is_empty() => self.open_parent(),
             _ => self.error("/parent takes no arguments"),
+        }
+    }
+
+    fn stable_node(&self) -> Option<NodeId> {
+        self.conv
+            .nodes
+            .iter()
+            .rev()
+            .find(|n| !n.status.is_running())
+            .map(|n| n.id.clone())
+    }
+
+    fn btw(&mut self, question: &str) {
+        if question.is_empty() {
+            self.error("Usage: /btw <question>");
+            return;
+        }
+        if self.conv.spawned_by().is_some() {
+            self.error("Subagent conversations are read-only; press ctrl+g or run /parent to return");
+            return;
+        }
+        if !self.conv.is_loaded_for(&self.cursor) {
+            self.error("Conversation is still loading");
+            return;
+        }
+        let question = question.to_string();
+        let parent = self.stable_node();
+        if self.submit_to(parent, question) {
+            self.editor.take();
         }
     }
 
@@ -1992,25 +2028,30 @@ impl App {
             self.error("Conversation is still loading");
             return;
         }
+        let text = self.editor.text();
+        if self.submit_to(self.cursor.clone(), text) {
+            self.editor.take();
+        }
+    }
+
+    fn submit_to(&mut self, parent: Option<NodeId>, text: String) -> bool {
         let Some(sandbox) = self.selected_sandbox().cloned() else {
             self.error("No sandbox available");
-            return;
+            return false;
         };
         match (sandbox.state, sandbox.mode) {
             (SandboxState::Ready, _) => {}
             (SandboxState::Gone, SandboxMode::Session) => {
                 self.error("Sandbox gone");
-                return;
+                return false;
             }
             _ => {
                 self.error("Sandbox starting");
-                return;
+                return false;
             }
         }
-        let text = self.editor.take();
         let conn = self.conn.clone();
         let local = self.local.clone();
-        let parent = self.cursor.clone();
         let model = self.model.clone();
         let thinking = self.effective_thinking();
         let daybreak = self.daybreak;
@@ -2032,6 +2073,7 @@ impl App {
             };
             let _ = local.send(Local::Submitted { text, result });
         });
+        true
     }
 }
 
