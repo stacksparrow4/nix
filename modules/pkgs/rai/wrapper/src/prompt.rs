@@ -1,6 +1,6 @@
-use crate::workspace::Profile;
+use crate::{project_config::AGENTS_FILE, workspace::Profile};
 
-pub fn system_prompt(profile: Profile, cwd: bool) -> String {
+pub fn system_prompt(profile: Profile, cwd: bool, agents_md: Option<&str>) -> String {
     if profile == Profile::Bare {
         return String::from("You are a technical assistant.");
     }
@@ -23,9 +23,19 @@ pub fn system_prompt(profile: Profile, cwd: bool) -> String {
         .collect::<Vec<String>>()
         .join("\n");
 
+    let context = agents_md.map(project_context).unwrap_or_default();
+
     format!(
         "You are a pragmatic, task-oriented terminal agent. You focus solely on completing \
-        the user's requests.\n\nGuidelines:\n{guidelines}\n\n{date}"
+        the user's requests.\n\nGuidelines:\n{guidelines}\n\n{context}{date}"
+    )
+}
+
+fn project_context(contents: &str) -> String {
+    format!(
+        "<project_context>\n\nProject-specific instructions and guidelines:\n\n\
+        <project_instructions path=\"./{AGENTS_FILE}\">\n{contents}\n</project_instructions>\n\n\
+        </project_context>\n\n"
     )
 }
 

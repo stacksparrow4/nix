@@ -3,7 +3,7 @@ use std::env;
 use crate::{
     Args,
     daybreak::Daybreak,
-    project_config::{self, RaiConfig},
+    project_config::{self, Project},
     workspace::Profile,
 };
 
@@ -55,7 +55,7 @@ pub struct Flags {
     pub mode: Mode,
     pub model: Option<String>,
     pub daybreak: Option<Daybreak>,
-    pub project: Option<RaiConfig>,
+    pub project: Project,
 }
 
 impl Flags {
@@ -69,12 +69,15 @@ impl Flags {
         };
 
         let share_cwd = profile.sandboxed() && (args.cwd || args.ro_cwd || args.git);
-        let project = if share_cwd {
+        let (project, agents_md) = if share_cwd {
             let cwd = env::current_dir()
                 .map_err(|e| format!("Failed to resolve the current directory: {e}"))?;
-            project_config::find(&cwd)?
+            (
+                project_config::find(&cwd)?,
+                project_config::read_agents_md(&cwd)?,
+            )
         } else {
-            None
+            (None, None)
         };
         let config_git = project.as_ref().is_some_and(|(_, c)| c.git);
 
@@ -109,7 +112,10 @@ impl Flags {
             mode,
             model: args.model.clone(),
             daybreak,
-            project: project.map(|(_, config)| config),
+            project: Project {
+                config: project.map(|(_, config)| config),
+                agents_md,
+            },
         })
     }
 

@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::daybreak::Daybreak;
 
 pub const CONFIG_FILE: &str = "rai-config.json";
+pub const AGENTS_FILE: &str = "AGENTS.md";
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Project {
+    pub config: Option<RaiConfig>,
+    pub agents_md: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -76,6 +84,24 @@ pub fn find(cwd: &Path) -> Result<Option<(PathBuf, RaiConfig)>, String> {
     Ok(Some((path, config)))
 }
 
-pub fn snapshot(config: Option<&RaiConfig>) -> String {
-    serde_json::to_string(&config).expect("Failed to serialize rai-config.json")
+pub fn read_agents_md(cwd: &Path) -> Result<Option<String>, String> {
+    let path = cwd.join(AGENTS_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+
+    let contents = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+
+    Ok(Some(contents).filter(|c| !c.trim().is_empty()))
+}
+
+pub fn snapshot(project: &Project) -> String {
+    serde_json::to_string(project).expect("Failed to serialize project snapshot")
+}
+
+pub fn load_snapshot(path: &Path) -> Result<Project, String> {
+    let contents = fs::read_to_string(path)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    serde_json::from_str(&contents).map_err(|e| invalid(path, e))
 }
