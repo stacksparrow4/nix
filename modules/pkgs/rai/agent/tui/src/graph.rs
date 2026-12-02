@@ -493,37 +493,14 @@ impl App {
             }
         }
 
-        let canvas_w = nodes[0].sw;
-        let canvas_h = level_y.last().copied().unwrap_or(0) + levels.last().copied().unwrap_or(0);
-
         let selected = nodes.iter().position(|n| &n.id == sel);
-        let (mut ox, mut oy) = self.graph_off;
-        if canvas_w <= w {
-            ox = -(((w - canvas_w) / 2) as isize);
-        } else if let Some(s) = selected {
-            let left = (nodes[s].cx - BOX_W / 2) as isize;
-            let right = left + BOX_W as isize;
-            if left - 2 < ox {
-                ox = left - 2;
-            }
-            if right + 2 > ox + w as isize {
-                ox = right + 2 - w as isize;
-            }
-            ox = ox.clamp(0, (canvas_w - w) as isize);
-        }
-        if canvas_h <= h {
-            oy = 0;
-        } else if let Some(s) = selected {
-            let top = nodes[s].y as isize;
-            let bottom = top + nodes[s].height() as isize;
-            if top - 1 < oy {
-                oy = top - 1;
-            }
-            if bottom + 1 > oy + h as isize {
-                oy = bottom + 1 - h as isize;
-            }
-            oy = oy.clamp(0, (canvas_h - h) as isize);
-        }
+        let (ox, oy) = match selected {
+            Some(s) => (
+                nodes[s].cx as isize - (w / 2) as isize,
+                (nodes[s].y + nodes[s].height() / 2) as isize - (h / 2) as isize,
+            ),
+            None => self.graph_off,
+        };
         self.graph_off = (ox, oy);
 
         let mut grid = Grid {
