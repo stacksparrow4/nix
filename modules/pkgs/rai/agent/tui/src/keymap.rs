@@ -17,7 +17,6 @@ pub enum Mode {
 pub enum Action {
     Abort,
     Exit,
-    Interrupt,
     ToggleTools,
     ToggleThinking,
     ToggleDetail,
@@ -103,7 +102,6 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (PROMPT, "<A-Up>", Dequeue),
     (INSERT, "<S-CR>", NewLine),
     (INSERT, "<C-j>", NewLine),
-    (&[Normal], "<Esc>", Interrupt),
     (&[Normal], "  ", OpenGraph),
     (&[Normal], "<CR>", Submit),
     (&[Normal], "<A-CR>", FollowUp),

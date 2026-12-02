@@ -1246,9 +1246,6 @@ impl App {
                     self.unbound(ev);
                 }
             }
-            Action::Interrupt => {
-                self.abort_viewed();
-            }
             Action::CycleSandbox => self.cycle_sandbox(),
             Action::CycleThinking => self.cycle_thinking(),
             Action::ToggleTools => {
