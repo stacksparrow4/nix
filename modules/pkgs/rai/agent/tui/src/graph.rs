@@ -398,7 +398,7 @@ impl App {
                     fg(if *error { ERROR } else { MUTED }),
                 )),
                 None => spans.push(Span::styled(
-                    "hjkl move · enter open · / search · ctrl+o detail · q close",
+                    "hjkl move · enter open · / search · ctrl+n/p running · ctrl+o detail · q close",
                     fg(DIM),
                 )),
             }

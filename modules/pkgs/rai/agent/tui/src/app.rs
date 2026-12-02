@@ -1313,6 +1313,8 @@ impl App {
             Action::GraphNext => self.move_sibling(1),
             Action::GraphPrev => self.move_sibling(-1),
             Action::GraphEnter => self.tree_enter(),
+            Action::GraphGenNext => self.cycle_generation(1),
+            Action::GraphGenPrev => self.cycle_generation(-1),
             Action::StartSearch => {
                 self.search_input.clear();
                 self.set_mode(Mode::Search);
@@ -1373,6 +1375,37 @@ impl App {
         let msg = format!("Match {}/{}: {}", self.hit_idx + 1, self.hits.len(), hit.label);
         self.tree_sel = Some(target);
         self.info(msg);
+    }
+
+    fn cycle_generation(&mut self, delta: isize) {
+        let mut gens: Vec<&Generation> = self.gens.values().collect();
+        gens.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
+        let targets: Vec<(NodeId, NodeId)> = gens
+            .iter()
+            .map(|g| {
+                let target = if self.detailed { g.leaf_node_id.clone() } else { g.root_user_id.clone() };
+                (target, g.root_user_id.clone())
+            })
+            .collect();
+        if targets.is_empty() {
+            self.info("No running generations");
+            return;
+        }
+        let n = targets.len();
+        let idx = match targets.iter().position(|(t, _)| self.tree_sel.as_ref() == Some(t)) {
+            Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
+            None if delta < 0 => n - 1,
+            None => 0,
+        };
+        let (target, root) = targets[idx].clone();
+        let label = self
+            .cache
+            .nodes
+            .get(&root)
+            .map(|s| s.label.lines().next().unwrap_or("").to_string())
+            .unwrap_or_else(|| "…".to_string());
+        self.tree_sel = Some(target);
+        self.info(format!("Generation {}/{n}: {label}", idx + 1));
     }
 
     fn move_sibling(&mut self, delta: isize) {
