@@ -139,6 +139,7 @@ struct Renderer {
     link: Option<(String, usize)>,
     table: Option<Vec<Vec<Vec<Span<'static>>>>>,
     cell: Option<Vec<Span<'static>>>,
+    hard_breaks: bool,
 }
 
 impl Renderer {
@@ -340,7 +341,7 @@ impl Renderer {
             }
             Event::SoftBreak => {
                 let s = self.style();
-                self.push_text(" ", s);
+                self.push_text(if self.hard_breaks { "\n" } else { " " }, s);
             }
             Event::HardBreak => {
                 let s = self.style();
@@ -522,6 +523,14 @@ impl Renderer {
 }
 
 pub fn render(text: &str, width: usize, base: Style) -> Vec<Line<'static>> {
+    render_with(text, width, base, false)
+}
+
+pub fn render_hard_breaks(text: &str, width: usize, base: Style) -> Vec<Line<'static>> {
+    render_with(text, width, base, true)
+}
+
+fn render_with(text: &str, width: usize, base: Style, hard_breaks: bool) -> Vec<Line<'static>> {
     let mut r = Renderer {
         width: width.max(1),
         base,
@@ -536,6 +545,7 @@ pub fn render(text: &str, width: usize, base: Style) -> Vec<Line<'static>> {
         link: None,
         table: None,
         cell: None,
+        hard_breaks,
     };
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(text, options) {

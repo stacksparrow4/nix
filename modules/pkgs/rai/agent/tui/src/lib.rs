@@ -24,7 +24,7 @@ use ratatui::crossterm::{
     cursor::SetCursorStyle,
     event::{Event as TermEvent, EventStream, KeyEventKind},
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode},
+    terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement},
 };
 use tokio::sync::mpsc;
 
@@ -40,8 +40,10 @@ const IDLE_TICK: Duration = Duration::from_secs(1);
 fn restore() {
     let mut out = std::io::stdout();
     if term::ALT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let _ = out.write_all(term::alt_keys_off().as_bytes());
         let _ = out.write_all(b"\x1b[?1049l");
     }
+    let _ = out.write_all(term::keys_off().as_bytes());
     let _ = out.write_all(b"\x1b[?25h\x1b[?2026l");
     let _ = execute!(out, SetCursorStyle::DefaultUserShape);
     let _ = disable_raw_mode();
@@ -70,6 +72,9 @@ pub async fn run(
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
     enable_raw_mode().map_err(|e| format!("Failed to enable raw mode: {e}"))?;
+    let kitty = supports_keyboard_enhancement().unwrap_or(false);
+    term::KITTY.store(kitty, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::io::stdout().write_all(term::keys_on().as_bytes());
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();

@@ -12,6 +12,37 @@ use unicode_width::UnicodeWidthChar;
 
 pub static ALT: AtomicBool = AtomicBool::new(false);
 
+pub static KITTY: AtomicBool = AtomicBool::new(false);
+
+const KITTY_ON: &str = "\x1b[>1u";
+const KITTY_OFF: &str = "\x1b[<u";
+const OTHER_KEYS_ON: &str = "\x1b[>4;2m";
+const OTHER_KEYS_OFF: &str = "\x1b[>4;0m";
+
+pub fn keys_on() -> &'static str {
+    if KITTY.load(Ordering::SeqCst) {
+        KITTY_ON
+    } else {
+        OTHER_KEYS_ON
+    }
+}
+
+pub fn keys_off() -> &'static str {
+    if KITTY.load(Ordering::SeqCst) {
+        KITTY_OFF
+    } else {
+        OTHER_KEYS_OFF
+    }
+}
+
+pub fn alt_keys_on() -> &'static str {
+    if KITTY.load(Ordering::SeqCst) { KITTY_ON } else { "" }
+}
+
+pub fn alt_keys_off() -> &'static str {
+    if KITTY.load(Ordering::SeqCst) { KITTY_OFF } else { "" }
+}
+
 fn color(out: &mut String, c: Color, base: u8) {
     match c {
         Color::Rgb(r, g, b) => {
@@ -177,6 +208,7 @@ impl Screen {
         let mut buf = String::new();
         if !self.alt {
             buf.push_str("\x1b[?1049h");
+            buf.push_str(alt_keys_on());
             self.alt = true;
             ALT.store(true, Ordering::SeqCst);
         }
@@ -205,6 +237,7 @@ impl Screen {
         ALT.store(false, Ordering::SeqCst);
         self.prev_cursor = None;
         let mut out = io::stdout();
+        out.write_all(alt_keys_off().as_bytes())?;
         out.write_all(b"\x1b[?1049l")?;
         out.flush()
     }

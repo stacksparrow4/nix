@@ -100,6 +100,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         default_model: rt.default_model().to_string(),
         generations: rt.active_generations(),
         pins: rt.pins(),
+        queues: rt.queues(),
     }));
 
     let events_task = {
@@ -186,10 +187,16 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         } => Ok(Response::Submitted(
             rt.submit(conn, parent, text, sandbox, model, thinking).await?,
         )),
-        Request::Abort { generation } => {
-            rt.abort(&generation)?;
+        Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),
+        Request::Queue {
+            generation,
+            kind,
+            text,
+        } => {
+            rt.queue(&generation, kind, text)?;
             Ok(Response::Ok)
         }
+        Request::Dequeue { generation } => Ok(Response::Dequeued(rt.dequeue(&generation)?)),
         Request::Endpoints { model } => Ok(Response::Endpoints(EndpointList {
             rows: rt.endpoints(&model).await?,
             model,

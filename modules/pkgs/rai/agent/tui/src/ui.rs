@@ -1,7 +1,7 @@
 use std::{sync::OnceLock, time::Instant};
 
-use rai_protocol::{EndpointRow, SandboxState};
-use rai_tree::SandboxMode;
+use rai_protocol::{EndpointRow, QueueKind, SandboxState};
+use rai_tree::{SandboxMode, one_line};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -106,6 +106,21 @@ pub fn document(app: &mut App, width: usize) -> (Vec<String>, (usize, usize)) {
             Span::styled("Working", fg(MUTED)),
         ]);
         lines.push(ansi(&line, width));
+    }
+
+    let queue = app.viewed_queue();
+    if !queue.is_empty() {
+        lines.push(String::new());
+        for queued in queue {
+            let label = match queued.kind {
+                QueueKind::Steer => "Steering",
+                QueueKind::FollowUp => "Follow-up",
+            };
+            let text = format!(" {label}: {}", one_line(&queued.text, width));
+            lines.push(ansi(&Line::from(Span::styled(text, fg(MUTED))), width));
+        }
+        let hint = " ↳ Alt+Up to edit queued messages";
+        lines.push(ansi(&Line::from(Span::styled(hint, fg(DIM))), width));
     }
 
     if app.mode == Mode::Models {

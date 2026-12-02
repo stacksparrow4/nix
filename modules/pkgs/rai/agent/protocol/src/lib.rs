@@ -29,10 +29,29 @@ pub enum Request {
         thinking: String,
     },
     Abort { generation: String },
+    Queue {
+        generation: String,
+        kind: QueueKind,
+        text: String,
+    },
+    Dequeue { generation: String },
     Endpoints { model: String },
     Pin { model: String, pin: Pin },
     RefreshPin { model: String },
     Complete { sandbox: String, prefix: String },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueKind {
+    Steer,
+    FollowUp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Queued {
+    pub kind: QueueKind,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -95,6 +114,7 @@ pub enum Response {
     Endpoints(EndpointList),
     PinCost(Option<CostChange>),
     Completions(Vec<Completion>),
+    Dequeued(Vec<Queued>),
     Ok,
 }
 
@@ -107,6 +127,10 @@ pub enum Event {
     GenerationFinished(Generation),
     SandboxReady(SandboxInfo),
     SandboxGone(SandboxInfo),
+    QueueChanged {
+        generation: String,
+        queue: Vec<Queued>,
+    },
     Resync,
 }
 
@@ -117,6 +141,7 @@ pub struct Hello {
     pub default_model: String,
     pub generations: Vec<Generation>,
     pub pins: std::collections::HashMap<String, Pin>,
+    pub queues: std::collections::HashMap<String, Vec<Queued>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

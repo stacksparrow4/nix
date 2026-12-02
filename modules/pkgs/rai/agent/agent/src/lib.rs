@@ -31,6 +31,7 @@ pub trait TurnStore: Send + Sync {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Done,
+    Steered,
     Aborted,
     Error(String),
 }
@@ -78,6 +79,7 @@ pub struct RunContext<'a> {
     pub system_prompt: &'a str,
     pub pin: Option<&'a str>,
     pub cancel: &'a CancellationToken,
+    pub steer_pending: &'a (dyn Fn() -> bool + Sync),
 }
 
 struct Call {
@@ -154,6 +156,7 @@ impl Agent {
             thinking,
             system_prompt,
             cancel,
+            steer_pending,
             ..
         } = *ctx;
         let mut leaf = user_id.to_string();
@@ -272,6 +275,10 @@ impl Agent {
 
             node.status = NodeStatus::Complete;
             store.update_turn(&node).await?;
+
+            if steer_pending() {
+                return Ok(Outcome::Steered);
+            }
 
             leaf = node.id.clone();
             turns += 1;

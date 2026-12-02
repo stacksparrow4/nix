@@ -32,6 +32,8 @@ Pi-inspired Rust coding agent. Read before changing architecture. This file reco
 - All model calls go through pi-ai via `pi-bridge.mjs`, a Node process owned by the server that uses pi-coding-agent's `ModelRuntime` (same `models.json`/`auth.json` semantics as pi). It runs on the `node_modules` of the pinned `pi` flake input, so rai and pi always share one pi version. If it dies, running generations fail and the next request restarts it.
 - A turn's `message` is a pi-ai `AssistantMessage`, stored as opaque JSON and replayed verbatim (signatures included). While streaming it is the latest partial from the bridge; after a crash it is that partial marked `aborted`. Rust only reads it through the accessors in `rai_ai::AssistantMessage`. Turns whose message ended in `error`/`aborted` are not replayed, nor are their tool results.
 - Model keys are `<pi provider id>/<model id>`. `sessionId` is the conversation's root node id; the bridge frees session resources after 30 idle minutes.
+- Steering and follow-ups: submitting on a branch with a running generation queues a message on that generation (Enter = steer, Alt+Enter = follow-up). Queues are server-owned, in-memory only, and lost if the server dies. A steer is delivered after the current turn's tool calls; a follow-up when the generation would stop. Delivery is one message at a time, steers first. A delivered message finishes the current generation and starts a chained one on a new `Tail` user node under its leaf, reusing the finished generation's sandbox, model, thinking level and pin (never the TUI's current selection). So a generation is still one user node and its turns. Aborts and errors drop the queue; `Abort` and `Dequeue` return it to the requesting TUI. `!` commands cannot be queued.
+- The TUI enables the kitty keyboard protocol (disambiguate flag) so Shift+Enter is distinct from Enter, falling back to xterm `modifyOtherKeys` mode 2 when the terminal does not answer the kitty query (tmux, which also needs `extended-keys on` and `extended-keys-format csi-u`). kitty keeps separate flag stacks per screen, so the alternate screen pushes and pops its own; `modifyOtherKeys` is global.
 - Thinking level is client-held (starts at `medium`, clamped to the model like pi), sent with `Submit` and recorded in the turn's message.
 
 ## Non-obvious choices (do not "simplify")
@@ -52,7 +54,6 @@ Pi-style sessions, compaction, branch summaries, labels, extensions, server→cl
 `agent/tools/src/main.rs` ← `remote.rs` (protocol has diverged: one connection, request ids); `wrapper/src/prompt.rs` ← `prompt.rs` (guidelines only). Port fixes.
 
 ## Todo
-- Steering and follow-up messages like pi: submitting on a branch with a running generation queues a steer (delivered after the current tool calls) or a follow-up (delivered when the generation finishes) instead of being blocked.
 - `AGENTS.md` loading (when, and whether to store it).
 - Flags: `--vm --remote --local --agents --notes --system --allow-testing`, with their prompt variants, and their `rai-config.json` equivalents (`local-only`, `notes`, `allow-testing`).
 - Client options: initial prompt, headless/RPC client.

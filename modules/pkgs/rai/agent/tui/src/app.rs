@@ -7,7 +7,7 @@ use std::{
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
     Completion, CostChange, DEFAULT_THINKING, EndpointList, EndpointRow, Event, Hello, ModelInfo, OPENROUTER,
-    Pin, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
+    Pin, QueueKind, Queued, Request, Response, SandboxInfo, SandboxState, Submitted, routable,
 };
 use rai_tree::{
     Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode,
@@ -49,7 +49,8 @@ enum Pending {
     Search,
     EditResend,
     Attach,
-    Abort,
+    Restore,
+    Queue(String),
     Endpoints,
     Pin,
     RefreshPin,
@@ -177,6 +178,7 @@ pub struct App {
     pub hit_idx: usize,
     pub cache: Cache,
     pub gens: HashMap<String, Generation>,
+    pub queues: HashMap<String, Vec<Queued>>,
     finished_leaf: HashMap<String, NodeId>,
     pub workspace: String,
     pub models: Vec<ModelInfo>,
@@ -236,6 +238,7 @@ impl App {
             hit_idx: 0,
             cache: Cache::default(),
             gens: HashMap::new(),
+            queues: HashMap::new(),
             finished_leaf: HashMap::new(),
             workspace: String::new(),
             models: vec![],
@@ -293,6 +296,34 @@ impl App {
             .values()
             .find(|g| g.leaf_node_id == last.id)
             .map(|g| g.id.clone())
+    }
+
+    pub fn viewed_queue(&self) -> &[Queued] {
+        self.viewed_generation()
+            .and_then(|id| self.queues.get(&id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn restore_queue(&mut self, queued: Vec<Queued>) {
+        if queued.is_empty() {
+            return;
+        }
+        let mut parts: Vec<String> = queued.into_iter().map(|q| q.text).collect();
+        let draft = self.editor.take();
+        if !draft.trim().is_empty() {
+            parts.push(draft);
+        }
+        self.editor.set(&parts.join("\n\n"));
+    }
+
+    fn dequeue(&mut self) {
+        let Some(id) = self.viewed_generation() else {
+            return;
+        };
+        if self.queues.get(&id).is_none_or(Vec::is_empty) {
+            return;
+        }
+        self.send(Request::Dequeue { generation: id }, Pending::Restore);
     }
 
     pub fn selected_sandbox(&self) -> Option<&SandboxInfo> {
@@ -376,7 +407,7 @@ impl App {
         let Some(id) = self.viewed_generation() else {
             return false;
         };
-        self.send(Request::Abort { generation: id }, Pending::Abort);
+        self.send(Request::Abort { generation: id }, Pending::Restore);
         true
     }
 
@@ -532,6 +563,7 @@ impl App {
         self.workspace = hello.workspace;
         self.models = hello.models;
         self.pins = hello.pins;
+        self.queues = hello.queues;
         self.gens = hello
             .generations
             .into_iter()
@@ -719,6 +751,14 @@ impl App {
                 self.on_completions(word, text, cursor, items)
             }
             (Pending::Complete { .. }, _) => {}
+            (Pending::Restore, Ok(Response::Dequeued(queued))) => self.restore_queue(queued),
+            (Pending::Queue(text), Err(e)) => {
+                self.restore_queue(vec![Queued {
+                    kind: QueueKind::Steer,
+                    text,
+                }]);
+                self.error(e);
+            }
             (_, Err(e)) => self.error(e),
             _ => {}
         }
@@ -737,6 +777,7 @@ impl App {
             }
             Event::GenerationFinished(g) => {
                 self.gens.remove(&g.id);
+                self.queues.remove(&g.id);
                 self.finished_leaf.insert(g.id.clone(), g.leaf_node_id.clone());
                 if g.state == GenerationState::Error {
                     let error = g.error.unwrap_or_else(|| "Generation failed".to_string());
@@ -748,6 +789,13 @@ impl App {
                     if !shown {
                         self.error(error);
                     }
+                }
+            }
+            Event::QueueChanged { generation, queue } => {
+                if queue.is_empty() {
+                    self.queues.remove(&generation);
+                } else {
+                    self.queues.insert(generation, queue);
                 }
             }
             Event::SandboxReady(info) | Event::SandboxGone(info) => self.sandbox_event(info),
@@ -791,10 +839,23 @@ impl App {
             },
         }
 
+        let queued = node.kind() == NodeKind::User
+            && node.parent_id == self.cursor
+            && self.viewed_generation().is_some();
+        if queued && self.follow {
+            self.tps_track = Some(TpsTrack {
+                root: node.id.clone(),
+                first: HashMap::new(),
+                done: HashSet::new(),
+                output: 0,
+                ms: 0,
+            });
+        }
+
         self.cache.put(node.summary());
         self.track(&node);
 
-        if self.follow && node.kind() == NodeKind::Turn && node.parent_id == self.cursor {
+        if self.follow && (node.kind() == NodeKind::Turn || queued) && node.parent_id == self.cursor {
             self.cursor = Some(node.id.clone());
             if self.conv.nodes.last().map(|n| &n.id) == node.parent_id.as_ref() {
                 let mut nodes = std::mem::take(&mut self.conv.nodes);
@@ -1196,12 +1257,18 @@ impl App {
             Action::ToNormal => self.set_mode(Mode::Normal),
             Action::OpenGraph => self.set_mode(Mode::Graph),
             Action::CloseGraph => self.set_mode(Mode::Normal),
-            Action::Submit => {
-                self.submit();
+            Action::Submit | Action::FollowUp => {
+                let kind = if action == Action::FollowUp {
+                    QueueKind::FollowUp
+                } else {
+                    QueueKind::Steer
+                };
+                self.submit(kind);
                 if self.mode == Mode::Normal && self.editor.is_empty() {
                     self.set_mode(Mode::Insert);
                 }
             }
+            Action::Dequeue => self.dequeue(),
             Action::NewLine => self.editor.insert("\n"),
             Action::YankMessage => {
                 if let Some(text) = self.conv.last_message() {
@@ -1256,7 +1323,7 @@ impl App {
             Action::CancelCompletion => {}
             Action::RunCommand => {
                 self.complete_command();
-                self.submit();
+                self.submit(QueueKind::Steer);
             }
             Action::SearchNext => {
                 if !self.hits.is_empty() {
@@ -1483,7 +1550,7 @@ impl App {
         }
     }
 
-    fn submit(&mut self) {
+    fn submit(&mut self, kind: QueueKind) {
         let input = self.editor.text();
         if input.trim().is_empty() {
             return;
@@ -1492,8 +1559,14 @@ impl App {
             self.command(rest);
             return;
         }
-        if self.viewed_generation().is_some() {
-            self.error("A generation is running on this branch (Ctrl-C aborts it)");
+        if let Some(generation) = self.viewed_generation() {
+            let text = self.editor.take();
+            let request = Request::Queue {
+                generation,
+                kind,
+                text: unescape_command(&text).to_string(),
+            };
+            self.send(request, Pending::Queue(text));
             return;
         }
         if let Some(last) = self.conv.nodes.last()

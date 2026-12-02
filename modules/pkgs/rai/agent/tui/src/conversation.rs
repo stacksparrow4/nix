@@ -194,7 +194,7 @@ fn render_node(node: &Node, lead: bool, view: View, started: &HashMap<String, In
                 out.push(Line::default());
             }
             out.push(blank_bg(view.width, USER_MESSAGE_BG));
-            let md = markdown::render(u.text.trim(), inner, fg(USER_MESSAGE_TEXT));
+            let md = markdown::render_hard_breaks(u.text.trim(), inner, fg(USER_MESSAGE_TEXT));
             out.extend(block(md, view.width, Some(USER_MESSAGE_BG)));
             out.push(blank_bg(view.width, USER_MESSAGE_BG));
             out
