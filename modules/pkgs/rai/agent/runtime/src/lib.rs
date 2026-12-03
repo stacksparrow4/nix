@@ -598,7 +598,7 @@ impl Runtime {
         let running = gens.get_mut(generation)?;
         running.accepting = false;
         let mut queue = std::mem::take(&mut running.queue);
-        if !matches!(outcome, Outcome::Done | Outcome::Steered | Outcome::GoalComplete) {
+        if !matches!(outcome, Outcome::Done | Outcome::Steered) {
             return None;
         }
         let pos = queue
@@ -664,6 +664,7 @@ impl Runtime {
                 let steer_pending = || self.steer_pending(&id);
                 let window = launch.main.model.context_window;
                 let turn_end = |node: &Node| self.goal_turn_end(&id, node, window);
+                let goal_complete = || self.goal_complete(&id);
                 let spawner = SubagentSpawner {
                     rt: &self,
                     launch: &launch,
@@ -686,6 +687,7 @@ impl Runtime {
                             steer_pending: &steer_pending,
                             turn_end: &turn_end,
                             goal,
+                            goal_complete: &goal_complete,
                             spawner: self.inner.agent.tools.task.then_some(&spawner as &dyn Spawner),
                         },
                         &generation.root_user_id,
@@ -698,7 +700,7 @@ impl Runtime {
 
             generation.finished_at = Some(now_ms());
             match &outcome {
-                Outcome::Done | Outcome::Steered | Outcome::GoalComplete => {
+                Outcome::Done | Outcome::Steered => {
                     generation.state = GenerationState::Done
                 }
                 Outcome::Aborted => generation.state = GenerationState::Aborted,

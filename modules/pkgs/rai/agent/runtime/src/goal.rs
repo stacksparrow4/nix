@@ -147,6 +147,13 @@ impl Runtime {
         }
     }
 
+    pub(crate) fn goal_complete(&self, generation: &str) {
+        let mut goals = self.inner.goals.lock().unwrap();
+        if goals.owns(generation) {
+            self.end_goal_locked(&mut goals, "Goal complete.");
+        }
+    }
+
     pub(crate) fn goal_follow(&self, from: &str, to: &str) {
         let mut goals = self.inner.goals.lock().unwrap();
         if let Some(goal) = goals.active.as_mut()
@@ -365,10 +372,6 @@ impl Runtime {
         goal.generation = None;
         goal.leaf = Some(generation.leaf_node_id.clone());
         match outcome {
-            Outcome::GoalComplete => {
-                self.end_goal_locked(&mut goals, "Goal complete.");
-                Next::Stop
-            }
             Outcome::Aborted => {
                 self.end_goal_locked(&mut goals, CANCELLED);
                 Next::Stop

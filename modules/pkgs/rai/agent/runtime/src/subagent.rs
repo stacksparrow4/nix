@@ -110,6 +110,7 @@ impl Spawner for SubagentSpawner<'_> {
                     steer_pending: &|| false,
                     turn_end: &|_| TurnEnd::Continue,
                     goal: false,
+                    goal_complete: &|| {},
                     spawner: None,
                 },
                 &id,
@@ -118,7 +119,7 @@ impl Spawner for SubagentSpawner<'_> {
 
         let report = self.report(store.leaf.into_inner().unwrap()).await;
         let (content, is_error, end) = match outcome {
-            Outcome::Done | Outcome::Steered | Outcome::GoalComplete => {
+            Outcome::Done | Outcome::Steered => {
                 let report = match report.is_empty() {
                     true => EMPTY_REPORT.to_string(),
                     false => report,

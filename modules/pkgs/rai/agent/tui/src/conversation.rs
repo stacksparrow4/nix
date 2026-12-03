@@ -18,7 +18,6 @@ use crate::{
 };
 
 const BASH_PREVIEW_LINES: usize = 20;
-const TASK_TITLE_CHARS: usize = 80;
 
 pub const TASK: &str = "subagent";
 
@@ -419,7 +418,7 @@ fn tool_title(
         let mut spans = vec![Span::styled("subagent ", title)];
         if let Some(prompt) = arguments.get("prompt").and_then(Value::as_str) {
             spans.push(Span::styled(
-                sanitize(&rai_tree::one_line(prompt, TASK_TITLE_CHARS)),
+                sanitize(prompt.trim()),
                 fg(ACCENT),
             ));
         }
@@ -447,10 +446,17 @@ fn tool_title(
         return vec![];
     }
     let args = match arguments {
+        Value::Null => String::new(),
+        Value::Object(map) if map.is_empty() => String::new(),
+        Value::String(raw) if raw.trim().is_empty() || raw.trim() == "{}" => String::new(),
         Value::String(raw) => raw.clone(),
         other => other.to_string(),
     };
-    vec![Span::styled(sanitize(&format!("{name} {args}")), title)]
+    let text = match args.is_empty() {
+        true => name.to_string(),
+        false => format!("{name} {args}"),
+    };
+    vec![Span::styled(sanitize(&text), title)]
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -35,7 +35,6 @@ pub trait TurnStore: Send + Sync {
 pub enum Outcome {
     Done,
     Steered,
-    GoalComplete,
     TurnLimit,
     Aborted,
     Error(String),
@@ -101,6 +100,7 @@ pub struct RunContext<'a> {
     pub steer_pending: &'a (dyn Fn() -> bool + Sync),
     pub turn_end: &'a (dyn Fn(&Node) -> TurnEnd + Sync),
     pub goal: bool,
+    pub goal_complete: &'a (dyn Fn() + Sync),
     pub spawner: Option<&'a dyn task::Spawner>,
 }
 
@@ -299,15 +299,6 @@ impl Agent {
             node.status = NodeStatus::Complete;
             store.update_turn(&node).await?;
 
-            let completed = goal
-                && node.turn().is_some_and(|t| {
-                    calls.iter().any(|c| {
-                        c.name == goal::NAME && t.tool_results.get(&c.id).is_some_and(|r| !r.is_error)
-                    })
-                });
-            if completed {
-                return Ok(Outcome::GoalComplete);
-            }
             if turn_end(&node) == TurnEnd::Stop {
                 return Ok(Outcome::Done);
             }
@@ -452,6 +443,7 @@ impl Agent {
         }
         let cancel = ctx.cancel;
         if call.name == goal::NAME && ctx.goal {
+            (ctx.goal_complete)();
             return (ToolResult::new(goal::RESULT, false), ToolEnd::Done);
         }
         match (call.name.as_str(), &self.tools.web_search, ctx.spawner) {
