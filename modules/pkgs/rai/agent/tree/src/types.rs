@@ -7,6 +7,10 @@ use serde_json::Value;
 pub type NodeId = String;
 
 pub const ABORTED_RESULT: &str = "aborted";
+pub const SUBAGENT_TOOL: &str = "subagent";
+const FORK_SELF_RESULT: &str = "Forked into a subagent.";
+const FORK_SIBLING_RESULT: &str = "Running in a separate subagent.";
+const FORK_PENDING_RESULT: &str = "Not yet run.";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +163,16 @@ impl ToolResult {
 pub struct SpawnRef {
     pub turn_id: NodeId,
     pub call_id: String,
+    #[serde(default)]
+    pub fork: bool,
+}
+
+pub fn fork_directive(prompt: &str) -> String {
+    format!(
+        "You are now a forked subagent. The conversation above is context only. You cannot ask \
+        questions, and the delegating agent sees only your final reply. Unless stated otherwise, \
+        reply with a single paragraph upon completion.\n\nTask:\n{prompt}"
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -189,6 +203,33 @@ impl TurnPayload {
         for id in missing {
             self.tool_results
                 .insert(id, ToolResult::new(ABORTED_RESULT, true));
+        }
+    }
+
+    pub fn freeze_for_fork(&mut self, call_id: &str) {
+        let calls: Vec<(String, bool)> = self
+            .tool_calls()
+            .iter()
+            .map(|c| (c.id.to_string(), c.name == SUBAGENT_TOOL))
+            .collect();
+        let Some(pos) = calls.iter().position(|(id, _)| id == call_id) else {
+            return;
+        };
+        let start = calls[..pos]
+            .iter()
+            .rposition(|(_, subagent)| !subagent)
+            .map_or(0, |i| i + 1);
+        let end = calls[pos..]
+            .iter()
+            .position(|(_, subagent)| !subagent)
+            .map_or(calls.len(), |i| pos + i);
+        for (i, (id, _)) in calls.into_iter().enumerate().skip(start) {
+            let content = match i {
+                i if i == pos => FORK_SELF_RESULT,
+                i if i < end => FORK_SIBLING_RESULT,
+                _ => FORK_PENDING_RESULT,
+            };
+            self.tool_results.insert(id, ToolResult::new(content, false));
         }
     }
 }
@@ -361,10 +402,14 @@ pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
     {
         return format!("bash {}", one_line(command, max));
     }
-    if name == "subagent"
+    if name == SUBAGENT_TOOL
         && let Some(prompt) = arguments.get("prompt").and_then(Value::as_str)
     {
-        return format!("subagent {}", one_line(prompt, max));
+        let label = match arguments.get("fork").and_then(Value::as_bool) {
+            Some(true) => "subagent (fork)",
+            _ => "subagent",
+        };
+        return format!("{label} {}", one_line(prompt, max));
     }
     name.to_string()
 }

@@ -73,6 +73,7 @@ impl Spawner for SubagentSpawner<'_> {
             spawned_by: Some(SpawnRef {
                 turn_id: task.turn_id.to_string(),
                 call_id: task.call_id.to_string(),
+                fork: task.fork,
             }),
         };
         if let Err(e) = self.rt.insert_node(root, None).await {
@@ -88,10 +89,12 @@ impl Spawner for SubagentSpawner<'_> {
             leaf: Mutex::new(id.clone()),
         };
         let model = &self.launch.subagent;
-        let outcome = self
-            .rt
-            .inner
-            .subagent
+        let inner = &self.rt.inner;
+        let (agent, system_prompt) = match task.fork {
+            true => (&inner.forked, &inner.system_prompt),
+            false => (&inner.subagent, &inner.subagent_system_prompt),
+        };
+        let outcome = agent
             .run(
                 RunContext {
                     store: &store,
@@ -99,7 +102,7 @@ impl Spawner for SubagentSpawner<'_> {
                     bridge: &self.rt.inner.bridge,
                     model: &model.model,
                     thinking: &model.thinking,
-                    system_prompt: &self.rt.inner.subagent_system_prompt,
+                    system_prompt,
                     pin: model.pin.as_deref(),
                     daybreak: model.daybreak,
                     cancel: &cancel,

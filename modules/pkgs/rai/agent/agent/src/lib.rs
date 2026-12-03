@@ -436,6 +436,10 @@ impl Agent {
             (task::NAME, _, Some(spawner)) if self.tools.task => {
                 task::run(spawner, turn_id, &call.id, &call.arguments, cancel).await
             }
+            (task::NAME, _, _) => (
+                ToolResult::new("Subagents are disabled", true),
+                ToolEnd::Done,
+            ),
             (other, _, _) => (
                 ToolResult::new(format!("Unknown tool: {other}"), true),
                 ToolEnd::Done,

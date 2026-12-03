@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{
     commands::{self, Command},
     complete::{self, Word},
-    conversation::{Conversation, TaskKey, TaskProgress, Tasks, running_tool},
+    conversation::{Conversation, TaskKey, TaskProgress, Tasks, fork_context_len, running_tool},
     editor::Editor,
     editor::ViMode,
     keymap::{Action, Keymap, Mode, Out},
@@ -825,7 +825,7 @@ impl App {
                 }
             }
             (Pending::Path(id), Ok(Response::Path(nodes))) => {
-                for n in &nodes {
+                for n in &nodes[fork_context_len(&nodes)..] {
                     self.cache.put(n.summary());
                     self.track(n);
                 }

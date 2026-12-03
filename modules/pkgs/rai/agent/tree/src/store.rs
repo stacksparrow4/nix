@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::{
     Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, SandboxMode,
-    SpawnRef, TurnPayload, UserPayload, now_ms,
+    SpawnRef, TurnPayload, UserPayload, fork_directive, now_ms,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -14,7 +14,7 @@ fn err(e: impl std::fmt::Display) -> String {
     format!("database error: {e}")
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE nodes(
@@ -28,7 +28,8 @@ CREATE TABLE nodes(
   fork_kind        TEXT NULL,
   created_at       INTEGER NOT NULL,
   spawned_by_turn  TEXT NULL,
-  spawned_by_call  TEXT NULL
+  spawned_by_call  TEXT NULL,
+  spawned_fork     INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX nodes_parent ON nodes(parent_id);
 CREATE INDEX nodes_spawned_by ON nodes(spawned_by_turn);
@@ -57,6 +58,10 @@ ALTER TABLE nodes ADD COLUMN spawned_by_call TEXT NULL;
 CREATE INDEX nodes_spawned_by ON nodes(spawned_by_turn);
 ";
 
+const MIGRATE_4_TO_5: &str = "
+ALTER TABLE nodes ADD COLUMN spawned_fork INTEGER NOT NULL DEFAULT 0;
+";
+
 fn cols(prefix: &str) -> String {
     [
         "id",
@@ -70,6 +75,7 @@ fn cols(prefix: &str) -> String {
         "created_at",
         "spawned_by_turn",
         "spawned_by_call",
+        "spawned_fork",
     ]
     .iter()
     .map(|c| format!("{prefix}{c}"))
@@ -85,6 +91,7 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
     let fork_kind: Option<String> = row.get(7)?;
     let spawned_by_turn: Option<String> = row.get(9)?;
     let spawned_by_call: Option<String> = row.get(10)?;
+    let spawned_fork: bool = row.get(11)?;
 
     let conv = |e: String| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -115,7 +122,11 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
         created_at: row.get(8)?,
         spawned_by: spawned_by_turn
             .zip(spawned_by_call)
-            .map(|(turn_id, call_id)| SpawnRef { turn_id, call_id }),
+            .map(|(turn_id, call_id)| SpawnRef {
+                turn_id,
+                call_id,
+                fork: spawned_fork,
+            }),
     })
 }
 
@@ -188,9 +199,12 @@ impl Store {
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(err)?;
             tx.commit().map_err(err)?;
-        } else if version == 3 {
+        } else if version == 3 || version == 4 {
             let tx = conn.unchecked_transaction().map_err(err)?;
-            tx.execute_batch(MIGRATE_3_TO_4).map_err(err)?;
+            if version == 3 {
+                tx.execute_batch(MIGRATE_3_TO_4).map_err(err)?;
+            }
+            tx.execute_batch(MIGRATE_4_TO_5).map_err(err)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(err)?;
             tx.commit().map_err(err)?;
@@ -220,8 +234,8 @@ impl Store {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         self.conn
             .execute(
-                "INSERT INTO nodes(id, parent_id, kind, payload, status, stop_reason, exchange_root_id, fork_kind, created_at, spawned_by_turn, spawned_by_call)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO nodes(id, parent_id, kind, payload, status, stop_reason, exchange_root_id, fork_kind, created_at, spawned_by_turn, spawned_by_call, spawned_fork)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     node.id,
                     node.parent_id,
@@ -234,6 +248,7 @@ impl Store {
                     node.created_at,
                     node.spawned_by.as_ref().map(|s| &s.turn_id),
                     node.spawned_by.as_ref().map(|s| &s.call_id),
+                    node.spawned_by.as_ref().is_some_and(|s| s.fork),
                 ],
             )
             .map_err(err)?;
@@ -331,6 +346,27 @@ impl Store {
             ),
             [id],
         )
+    }
+
+    pub fn context_path(&self, id: &str) -> Result<Vec<Node>> {
+        let mut path = self.path(id)?;
+        let Some(spawn) = path
+            .first()
+            .and_then(|n| n.spawned_by.clone())
+            .filter(|s| s.fork)
+        else {
+            return Ok(path);
+        };
+        let mut above = self.path(&spawn.turn_id)?;
+        let Some(turn) = above.last_mut().and_then(Node::turn_mut) else {
+            return Err(format!("fork parent {} not found", spawn.turn_id));
+        };
+        turn.freeze_for_fork(&spawn.call_id);
+        if let Body::User(u) = &mut path[0].body {
+            u.text = fork_directive(&u.text);
+        }
+        above.append(&mut path);
+        Ok(above)
     }
 
     pub fn graph_path(&self, id: &str) -> Result<Vec<Node>> {

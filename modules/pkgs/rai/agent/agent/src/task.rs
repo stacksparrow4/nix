@@ -19,7 +19,13 @@ pub fn tool() -> Tool {
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "The self-contained prompt for the subagent",
+                    "description": "The prompt for the subagent. Must be self-contained unless \
+                        `fork` is true.",
+                },
+                "fork": {
+                    "type": "boolean",
+                    "description": "If true, the subagent starts with a copy of this \
+                        conversation so far, and the prompt can refer to it.",
                 },
             },
             "required": ["prompt"],
@@ -31,6 +37,7 @@ pub struct Task<'a> {
     pub turn_id: &'a str,
     pub call_id: &'a str,
     pub prompt: &'a str,
+    pub fork: bool,
 }
 
 #[async_trait]
@@ -61,12 +68,23 @@ pub async fn run(
             ToolEnd::Done,
         );
     };
+    let fork = match args.get("fork") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(fork)) => *fork,
+        Some(_) => {
+            return (
+                ToolResult::new("Invalid arguments: expected \"fork\" to be a boolean", true),
+                ToolEnd::Done,
+            );
+        }
+    };
     spawner
         .spawn(
             Task {
                 turn_id,
                 call_id,
                 prompt,
+                fork,
             },
             cancel.child_token(),
         )

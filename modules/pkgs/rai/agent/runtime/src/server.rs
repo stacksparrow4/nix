@@ -167,7 +167,9 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
                 .await?;
             Ok(Response::Exchange(exchange_view(user_id, chain, forks)))
         }
-        Request::Path { node } => Ok(Response::Path(rt.read(move |s| s.path(&node)).await?)),
+        Request::Path { node } => Ok(Response::Path(
+            rt.read(move |s| s.context_path(&node)).await?,
+        )),
         Request::PathSummaries { node } => {
             let nodes = rt.read(move |s| s.graph_path(&node)).await?;
             Ok(Response::Summaries(summaries(nodes)))

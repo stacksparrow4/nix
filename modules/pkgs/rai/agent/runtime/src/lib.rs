@@ -75,6 +75,7 @@ struct Inner {
     subagent_system_prompt: String,
     agent: Agent,
     subagent: Agent,
+    forked: Agent,
     subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
     default_model: String,
@@ -121,6 +122,7 @@ impl Runtime {
             task: false,
             ..tools.clone()
         };
+        let forked_tools = tools.clone();
         Ok(Runtime {
             inner: Arc::new(Inner {
                 workspace,
@@ -133,6 +135,10 @@ impl Runtime {
                 subagent: Agent {
                     max_turns: SUBAGENT_MAX_TURNS,
                     tools: subagent_tools,
+                },
+                forked: Agent {
+                    max_turns: SUBAGENT_MAX_TURNS,
+                    tools: forked_tools,
                 },
                 subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,
@@ -725,7 +731,7 @@ struct LocalStore {
 impl TurnStore for LocalStore {
     async fn path(&self, leaf: &str) -> Result<Vec<Node>, String> {
         let leaf = leaf.to_string();
-        self.rt.read(move |s| s.path(&leaf)).await
+        self.rt.read(move |s| s.context_path(&leaf)).await
     }
 
     async fn insert_turn(&self, node: &Node) -> Result<(), String> {

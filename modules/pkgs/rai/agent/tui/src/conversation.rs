@@ -22,6 +22,13 @@ const TASK_TITLE_CHARS: usize = 80;
 
 pub const TASK: &str = "subagent";
 
+pub fn fork_context_len(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .position(|n| n.spawned_by.as_ref().is_some_and(|s| s.fork))
+        .map_or(0, |i| i + 1)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskProgress {
     pub turns: usize,
@@ -90,13 +97,14 @@ impl Conversation {
     }
 
     pub fn update(&mut self, node: Node) {
-        if let Some(existing) = self.nodes.iter_mut().find(|n| n.id == node.id) {
+        let frozen = fork_context_len(&self.nodes);
+        if let Some(existing) = self.nodes[frozen..].iter_mut().find(|n| n.id == node.id) {
             *existing = node;
         }
     }
 
     pub fn spawned_by(&self) -> Option<&rai_tree::SpawnRef> {
-        self.nodes.first()?.spawned_by.as_ref()
+        self.nodes.iter().find_map(|n| n.spawned_by.as_ref())
     }
 
     pub fn task_calls(&self) -> Vec<TaskCall> {
