@@ -55,6 +55,14 @@ fn window(list: Vec<NodeId>, focus: &HashSet<NodeId>, newest: bool) -> Vec<GItem
     out
 }
 
+#[derive(Clone)]
+pub struct Slot {
+    item: GItem,
+    parent: Option<NodeId>,
+    depth: usize,
+    cx: usize,
+}
+
 struct GNode {
     id: GItem,
     children: Vec<usize>,
@@ -493,6 +501,27 @@ impl App {
             }
         }
 
+        let mut parents = vec![None; nodes.len()];
+        for (i, n) in nodes.iter().enumerate() {
+            for &c in &n.children {
+                parents[c] = Some(i);
+            }
+        }
+        self.graph_layout = nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.id != GItem::Root)
+            .map(|(i, n)| Slot {
+                item: n.id.clone(),
+                parent: parents[i].and_then(|p| match &nodes[p].id {
+                    GItem::Node(id) => Some(id.clone()),
+                    _ => None,
+                }),
+                depth: n.depth,
+                cx: n.cx,
+            })
+            .collect();
+
         let selected = nodes.iter().position(|n| &n.id == sel);
         let (ox, oy) = match selected {
             Some(s) => (
@@ -610,11 +639,25 @@ impl App {
             Some(c) => self.ancestors(&c).unwrap_or_default().into_iter().collect(),
             None => HashSet::new(),
         };
-        let next = children
+        let remembered = self.graph_memory.get(&sel).filter(|m| children.contains(m)).cloned();
+        let on_path = children
             .iter()
             .find(|c| path.contains(*c) || self.cursor.as_ref() == Some(*c))
-            .or(if sel.is_none() { children.last() } else { children.first() })
             .cloned();
+        let below = sel.as_ref().and_then(|s| {
+            let cur = self.slot(s)?;
+            self.graph_layout
+                .iter()
+                .filter(|c| c.parent.as_ref() == Some(s))
+                .filter_map(|c| match &c.item {
+                    GItem::Node(id) if children.contains(id) => Some((id, c.cx)),
+                    _ => None,
+                })
+                .min_by_key(|(_, cx)| cx.abs_diff(cur.cx))
+                .map(|(id, _)| id.clone())
+        });
+        let fallback = if sel.is_none() { children.last() } else { children.first() }.cloned();
+        let next = remembered.or(on_path).or(below).or(fallback);
         if next.is_some() {
             self.tree_sel = next;
         }
@@ -636,6 +679,73 @@ impl App {
                 self.graph_descend = false;
                 return;
             }
+        }
+    }
+
+    fn slot(&self, id: &NodeId) -> Option<Slot> {
+        self.graph_layout
+            .iter()
+            .find(|s| matches!(&s.item, GItem::Node(n) if n == id))
+            .cloned()
+    }
+
+    pub fn move_spatial(&mut self, delta: isize) {
+        let Some(sel) = self.tree_sel.clone() else {
+            return;
+        };
+        let Some(cur) = self.slot(&sel) else {
+            self.move_sibling(delta);
+            return;
+        };
+        let mut lineage = HashSet::new();
+        let mut up = cur.parent.clone();
+        while let Some(p) = up {
+            up = self.slot(&p).and_then(|s| s.parent);
+            lineage.insert(p);
+        }
+        let target = (1..=cur.depth).rev().find_map(|d| {
+            self.graph_layout
+                .iter()
+                .filter(|s| s.depth == d)
+                .filter(|s| if delta > 0 { s.cx > cur.cx } else { s.cx < cur.cx })
+                .filter(|s| !matches!(&s.item, GItem::Node(id) if lineage.contains(id)))
+                .min_by_key(|s| s.cx.abs_diff(cur.cx))
+                .cloned()
+        });
+        let Some(target) = target else {
+            return;
+        };
+        match &target.item {
+            GItem::Node(id) => self.tree_sel = Some(id.clone()),
+            GItem::More(_, left) => self.reveal(&target, *left),
+            GItem::Root => {}
+        }
+    }
+
+    fn reveal(&mut self, more: &Slot, left: bool) {
+        let mut visible: Vec<(NodeId, usize)> = self
+            .graph_layout
+            .iter()
+            .filter(|s| s.depth == more.depth && s.parent == more.parent)
+            .filter_map(|s| match &s.item {
+                GItem::Node(id) => Some((id.clone(), s.cx)),
+                _ => None,
+            })
+            .collect();
+        visible.sort_by_key(|(_, cx)| *cx);
+        let edge = if left { visible.first() } else { visible.last() };
+        let Some((edge, _)) = edge.cloned() else {
+            return;
+        };
+        let Some(children) = self.tree_children(more.parent.as_ref()) else {
+            return;
+        };
+        let Some(pos) = children.iter().position(|c| *c == edge) else {
+            return;
+        };
+        let next = if left { pos.checked_sub(1) } else { Some(pos + 1) };
+        if let Some(id) = next.and_then(|i| children.get(i)) {
+            self.tree_sel = Some(id.clone());
         }
     }
 }

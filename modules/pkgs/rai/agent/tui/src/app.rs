@@ -208,6 +208,8 @@ pub struct App {
     pub graph_descend: bool,
     pub graph_off: (isize, isize),
     pub graph_msg: Option<(String, bool)>,
+    pub graph_layout: Vec<crate::graph::Slot>,
+    pub graph_memory: HashMap<Option<NodeId>, NodeId>,
     pub tool_started: HashMap<String, Instant>,
     tps_track: Option<TpsTrack>,
     pub tps: Option<String>,
@@ -277,6 +279,8 @@ impl App {
             graph_descend: false,
             graph_off: (0, 0),
             graph_msg: None,
+            graph_layout: vec![],
+            graph_memory: HashMap::new(),
             tool_started: HashMap::new(),
             tps_track: None,
             tps: None,
@@ -1123,6 +1127,8 @@ impl App {
             self.tree_sel = self.cursor_tree_item();
             self.graph_off = (0, 0);
             self.graph_msg = None;
+            self.graph_layout.clear();
+            self.graph_memory.clear();
         }
         match mode {
             Mode::Insert if self.editor.mode() != ViMode::Insert => self.editor.enter_insert(),
@@ -1509,6 +1515,7 @@ impl App {
                 if let Some(sel) = self.tree_sel.clone()
                     && let Some(parent) = self.tree_parent(&sel)
                 {
+                    self.graph_memory.insert(parent.clone(), sel);
                     self.tree_sel = parent;
                 }
             }
@@ -1518,8 +1525,8 @@ impl App {
                 self.graph_descend = true;
                 self.graph_bottom();
             }
-            Action::GraphNext => self.move_sibling(1),
-            Action::GraphPrev => self.move_sibling(-1),
+            Action::GraphNext => self.move_spatial(1),
+            Action::GraphPrev => self.move_spatial(-1),
             Action::GraphEnter => self.tree_enter(),
             Action::GraphGenNext => self.cycle_generation(1),
             Action::GraphGenPrev => self.cycle_generation(-1),
@@ -1617,7 +1624,7 @@ impl App {
         self.info(format!("Generation {}/{n}: {label}", idx + 1));
     }
 
-    fn move_sibling(&mut self, delta: isize) {
+    pub fn move_sibling(&mut self, delta: isize) {
         let Some(sel) = self.tree_sel.clone() else {
             return;
         };
