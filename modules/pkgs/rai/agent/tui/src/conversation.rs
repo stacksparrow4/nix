@@ -30,7 +30,6 @@ pub fn fork_context_len(nodes: &[Node]) -> usize {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskProgress {
-    pub turns: usize,
     pub activity: String,
 }
 
@@ -485,10 +484,7 @@ fn tool_box(
         let running = result.is_none() && node.status == NodeStatus::RunningTools;
         if running {
             let status = match task.progress {
-                Some(p) if !p.activity.is_empty() => {
-                    format!(" {} · {}", turns(p.turns), sanitize(&p.activity))
-                }
-                Some(p) if p.turns > 0 => format!(" {}", turns(p.turns)),
+                Some(p) if !p.activity.is_empty() => format!(" {}", sanitize(&p.activity)),
                 _ => " starting…".to_string(),
             };
             rows.push(Line::default());
@@ -527,13 +523,6 @@ fn tool_box(
     out.extend(block(rows, view.width, Some(bg)));
     out.push(blank_bg(view.width, bg));
     out
-}
-
-fn turns(n: usize) -> String {
-    match n {
-        1 => "1 turn".to_string(),
-        n => format!("{n} turns"),
-    }
 }
 
 fn key_hint(key: &str, description: &str) -> Vec<Span<'static>> {

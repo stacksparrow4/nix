@@ -85,21 +85,32 @@ pub struct ModelChoice<'a> {
 
 #[derive(Default)]
 struct Progress {
-    turns: HashSet<NodeId>,
     last: Option<NodeSummary>,
+    activity: String,
 }
 
 impl Progress {
     fn note(&mut self, summary: &NodeSummary) {
-        if summary.kind == NodeKind::Turn {
-            self.turns.insert(summary.id.clone());
-        }
         let newer = self.last.as_ref().is_none_or(|last| {
             last.id == summary.id || (summary.created_at, &summary.id) >= (last.created_at, &last.id)
         });
         if newer {
+            let activity = activity(summary);
+            if !activity.is_empty() {
+                self.activity = activity;
+            }
             self.last = Some(summary.clone());
         }
+    }
+}
+
+fn activity(summary: &NodeSummary) -> String {
+    if let Some(tool) = summary.tools.iter().rev().find(|t| t.state == ToolState::Pending) {
+        tool.label.clone()
+    } else if summary.kind == NodeKind::Turn {
+        summary.reasoning.clone().unwrap_or_else(|| summary.label.clone())
+    } else {
+        String::new()
     }
 }
 
@@ -1776,22 +1787,17 @@ impl App {
                 self.track_subagent(&root);
                 continue;
             };
-            let last = progress.last.as_ref();
-            let activity = last.map_or(String::new(), |s| {
-                if let Some(tool) = s.tools.iter().rev().find(|t| t.state == ToolState::Pending) {
-                    tool.label.clone()
-                } else if s.kind == NodeKind::Turn && s.label.is_empty() {
+            let activity = match progress.last.as_ref().map(activity) {
+                Some(current) if !current.is_empty() => current,
+                _ if !progress.activity.is_empty() => progress.activity.clone(),
+                Some(_) if progress.last.as_ref().is_some_and(|s| s.kind == NodeKind::Turn) => {
                     "thinking".to_string()
-                } else if s.kind == NodeKind::Turn {
-                    s.label.clone()
-                } else {
-                    String::new()
                 }
-            });
+                _ => String::new(),
+            };
             tasks.insert(
                 key,
                 TaskProgress {
-                    turns: progress.turns.len(),
                     activity,
                 },
             );

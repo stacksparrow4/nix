@@ -325,7 +325,7 @@ impl Node {
     }
 
     pub fn summary(&self) -> NodeSummary {
-        let (label, error, tools) = match &self.body {
+        let (label, reasoning, error, tools) = match &self.body {
             Body::User(u) => {
                 let tools = u
                     .bash
@@ -339,21 +339,32 @@ impl Node {
                         },
                     })
                     .collect();
-                (one_line(&u.text, 200), None, tools)
+                (one_line(&u.text, 200), None, None, tools)
             }
             Body::Turn(t) => {
                 let text = t.text();
-                let label = if !text.trim().is_empty() {
+                let blocks = t.message.blocks();
+                let has_text = !text.trim().is_empty();
+                let label = if has_text {
                     one_line(&text, 200)
-                } else if t
-                    .message
-                    .blocks()
-                    .iter()
-                    .any(|b| matches!(b, Block::Thinking { .. }))
-                {
+                } else if blocks.iter().any(|b| {
+                    matches!(b, Block::Thinking { text, redacted } if *redacted || !text.trim().is_empty())
+                }) {
                     "(thinking)".to_string()
                 } else {
                     String::new()
+                };
+                let reasoning = if has_text {
+                    None
+                } else {
+                    blocks.iter().find_map(|b| match b {
+                        Block::Thinking { text, .. } => text
+                            .lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                            .map(|l| one_line(l, 200)),
+                        _ => None,
+                    })
                 };
                 let tools = t
                     .tool_calls()
@@ -367,7 +378,7 @@ impl Node {
                         },
                     })
                     .collect();
-                (label, t.error.clone(), tools)
+                (label, reasoning, t.error.clone(), tools)
             }
         };
 
@@ -382,6 +393,7 @@ impl Node {
             created_at: self.created_at,
             spawned_by: self.spawned_by.clone(),
             label,
+            reasoning,
             error,
             tools,
         }
@@ -484,6 +496,8 @@ pub struct NodeSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawned_by: Option<SpawnRef>,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     pub error: Option<String>,
     pub tools: Vec<ToolSummary>,
 }
