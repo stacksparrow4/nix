@@ -39,6 +39,8 @@ enum Config {
         model: Option<String>,
         daybreak: Option<Daybreak>,
         subagent_model: Option<SubagentModel>,
+        default_goal: Option<String>,
+        goal_limit: Option<f64>,
     },
 }
 
@@ -98,9 +100,21 @@ async fn run() -> Result<(), String> {
             model,
             daybreak,
             subagent_model,
+            default_goal,
+            goal_limit,
         } => {
             let subagent_model = subagent_model.unwrap_or_default();
-            client(&socket, session, mode, model, daybreak, subagent_model).await
+            client(
+                &socket,
+                session,
+                mode,
+                model,
+                daybreak,
+                subagent_model,
+                default_goal,
+                goal_limit,
+            )
+            .await
         }
     }
 }
@@ -171,6 +185,8 @@ async fn client(
     model: Option<String>,
     daybreak: Option<Daybreak>,
     subagent_model: SubagentModel,
+    default_goal: Option<String>,
+    goal_limit: Option<f64>,
 ) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(socket).await?;
     let model = model.unwrap_or_else(|| hello.default_model.clone());
@@ -191,6 +207,8 @@ async fn client(
         model,
         daybreak,
         subagent_model,
+        default_goal,
+        goal_limit,
     )
     .await
 }

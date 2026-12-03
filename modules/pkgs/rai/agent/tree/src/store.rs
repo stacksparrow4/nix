@@ -349,6 +349,14 @@ impl Store {
     }
 
     pub fn context_path(&self, id: &str) -> Result<Vec<Node>> {
+        let mut path = self.display_path(id)?;
+        if let Some(i) = path.iter().rposition(Node::is_reset) {
+            path.drain(..i);
+        }
+        Ok(path)
+    }
+
+    pub fn display_path(&self, id: &str) -> Result<Vec<Node>> {
         let mut path = self.path(id)?;
         let Some(spawn) = path
             .first()

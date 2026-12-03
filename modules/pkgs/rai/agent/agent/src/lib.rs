@@ -1,4 +1,5 @@
 pub mod bash;
+pub mod goal;
 pub mod task;
 pub mod web_search;
 
@@ -34,8 +35,16 @@ pub trait TurnStore: Send + Sync {
 pub enum Outcome {
     Done,
     Steered,
+    GoalComplete,
+    TurnLimit,
     Aborted,
     Error(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    Continue,
+    Stop,
 }
 
 pub const SANDBOX_GONE: &str = "sandbox exited";
@@ -55,7 +64,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    fn definitions(&self) -> Vec<Tool> {
+    fn definitions(&self, goal: bool) -> Vec<Tool> {
         let mut tools = vec![];
         if self.bash {
             tools.push(bash::tool());
@@ -65,6 +74,9 @@ impl Tools {
         }
         if self.task {
             tools.push(task::tool());
+        }
+        if goal {
+            tools.push(goal::tool());
         }
         tools
     }
@@ -87,6 +99,8 @@ pub struct RunContext<'a> {
     pub daybreak: Option<Daybreak>,
     pub cancel: &'a CancellationToken,
     pub steer_pending: &'a (dyn Fn() -> bool + Sync),
+    pub turn_end: &'a (dyn Fn(&Node) -> TurnEnd + Sync),
+    pub goal: bool,
     pub spawner: Option<&'a dyn task::Spawner>,
 }
 
@@ -164,6 +178,8 @@ impl Agent {
             system_prompt,
             cancel,
             steer_pending,
+            turn_end,
+            goal,
             ..
         } = *ctx;
         let mut leaf = user_id.to_string();
@@ -171,10 +187,7 @@ impl Agent {
 
         loop {
             if turns >= self.max_turns {
-                return Ok(Outcome::Error(format!(
-                    "Turn limit of {} reached",
-                    self.max_turns
-                )));
+                return Ok(Outcome::TurnLimit);
             }
             if cancel.is_cancelled() {
                 return Ok(Outcome::Aborted);
@@ -190,7 +203,7 @@ impl Agent {
             let context = json!({
                 "systemPrompt": system_prompt,
                 "messages": build_messages(&path),
-                "tools": self.tools.definitions(),
+                "tools": self.tools.definitions(goal),
             });
 
             let mut node = Node {
@@ -239,6 +252,7 @@ impl Agent {
                 node.status = NodeStatus::Complete;
                 node.stop_reason = Some(stop);
                 store.update_turn(&node).await?;
+                turn_end(&node);
                 return Ok(Outcome::Done);
             }
 
@@ -285,6 +299,18 @@ impl Agent {
             node.status = NodeStatus::Complete;
             store.update_turn(&node).await?;
 
+            let completed = goal
+                && node.turn().is_some_and(|t| {
+                    calls.iter().any(|c| {
+                        c.name == goal::NAME && t.tool_results.get(&c.id).is_some_and(|r| !r.is_error)
+                    })
+                });
+            if completed {
+                return Ok(Outcome::GoalComplete);
+            }
+            if turn_end(&node) == TurnEnd::Stop {
+                return Ok(Outcome::Done);
+            }
             if steer_pending() {
                 return Ok(Outcome::Steered);
             }
@@ -425,6 +451,9 @@ impl Agent {
             return (ToolResult::new(error.clone(), true), ToolEnd::Done);
         }
         let cancel = ctx.cancel;
+        if call.name == goal::NAME && ctx.goal {
+            return (ToolResult::new(goal::RESULT, false), ToolEnd::Done);
+        }
         match (call.name.as_str(), &self.tools.web_search, ctx.spawner) {
             (bash::NAME, _, _) if self.tools.bash => {
                 let out = bash::run(ctx.sandbox, &call.arguments, cancel).await;

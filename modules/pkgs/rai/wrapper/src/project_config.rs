@@ -27,6 +27,33 @@ pub struct RaiConfig {
     pub models_list: Option<ModelsList>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: Option<SubagentModel>,
+    pub default_goal: Option<String>,
+    pub goal_limit: Option<GoalLimit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct GoalLimit(f64);
+
+impl Eq for GoalLimit {}
+
+impl TryFrom<f64> for GoalLimit {
+    type Error = String;
+
+    fn try_from(percent: f64) -> Result<Self, Self::Error> {
+        if !(percent > 0.0 && percent <= 100.0) {
+            return Err(format!(
+                "Invalid goal limit {percent}: must be a percentage between 0 and 100"
+            ));
+        }
+        Ok(GoalLimit(percent))
+    }
+}
+
+impl From<GoalLimit> for f64 {
+    fn from(limit: GoalLimit) -> Self {
+        limit.0
+    }
 }
 
 pub const INHERIT: &str = "inherit";

@@ -25,6 +25,26 @@ pub const COMMANDS: &[Command] = &[
         description: "Pick the subagent model, or set it with inherit or <provider>/<id>",
     },
     Command {
+        name: "clear",
+        description: "Clear the context for the next message, keeping the history visible",
+    },
+    Command {
+        name: "goal",
+        description: "Set a long-running goal the agent pursues until complete",
+    },
+    Command {
+        name: "goal-resume",
+        description: "Resume the last goal without resetting the context",
+    },
+    Command {
+        name: "goal-limit",
+        description: "Hand over to a fresh context at a context usage percentage (e.g. 50%, off or now)",
+    },
+    Command {
+        name: "goal-last-lap",
+        description: "Let the current goal finish without resetting the context (on/off, toggles by default)",
+    },
+    Command {
         name: "parent",
         description: "Return from a subagent to its parent conversation",
     },

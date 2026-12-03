@@ -19,7 +19,7 @@ use tokio::{
     sync::{Notify, broadcast::error::RecvError, mpsc},
 };
 
-use crate::{ConnId, Runtime};
+use crate::{ConnId, LaunchParams, Runtime};
 
 const SEARCH_LIMIT: usize = 500;
 
@@ -101,6 +101,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         generations: rt.active_generations(),
         pins: rt.pins(),
         queues: rt.queues(),
+        goal: rt.goal_info(),
     }));
 
     let events_task = {
@@ -168,7 +169,7 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             Ok(Response::Exchange(exchange_view(user_id, chain, forks)))
         }
         Request::Path { node } => Ok(Response::Path(
-            rt.read(move |s| s.context_path(&node)).await?,
+            rt.read(move |s| s.display_path(&node)).await?,
         )),
         Request::PathSummaries { node } => {
             let nodes = rt.read(move |s| s.graph_path(&node)).await?;
@@ -192,19 +193,48 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             thinking,
             daybreak,
             subagent_model,
+            reset,
         } => Ok(Response::Submitted(
             rt.submit(
                 conn,
                 parent,
                 text,
+                LaunchParams {
+                    sandbox,
+                    model,
+                    thinking,
+                    daybreak,
+                    subagent_model,
+                },
+                reset,
+            )
+            .await?,
+        )),
+        Request::GoalStart {
+            objective,
+            parent,
+            generation,
+            sandbox,
+            model,
+            thinking,
+            daybreak,
+            subagent_model,
+            limit,
+        } => {
+            let params = LaunchParams {
                 sandbox,
                 model,
                 thinking,
                 daybreak,
                 subagent_model,
-            )
-            .await?,
-        )),
+            };
+            rt.goal_start(conn, objective, parent, generation, params, limit)
+                .await
+        }
+        Request::GoalLastLap { value } => rt.goal_last_lap(value),
+        Request::GoalLimit { limit } => rt.goal_limit(limit),
+        Request::GoalHandover => rt.goal_handover(),
+        Request::GoalCancel => rt.goal_cancel(),
         Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),
         Request::Queue {
             generation,

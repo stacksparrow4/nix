@@ -32,7 +32,25 @@ pub enum Request {
         daybreak: Option<Daybreak>,
         #[serde(default)]
         subagent_model: SubagentModel,
+        #[serde(default)]
+        reset: bool,
     },
+    GoalStart {
+        objective: Option<String>,
+        parent: Option<NodeId>,
+        generation: Option<String>,
+        sandbox: String,
+        model: String,
+        thinking: String,
+        daybreak: Option<Daybreak>,
+        #[serde(default)]
+        subagent_model: SubagentModel,
+        limit: Option<f64>,
+    },
+    GoalLastLap { value: Option<bool> },
+    GoalLimit { limit: Option<f64> },
+    GoalHandover,
+    GoalCancel,
     Abort { generation: String },
     Queue {
         generation: String,
@@ -81,6 +99,16 @@ pub struct Submitted {
     pub notice: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct GoalInfo {
+    pub objective: String,
+    pub lap: u32,
+    pub last_lap: bool,
+    pub handover: bool,
+    pub retrying: bool,
+    pub limit: Option<f64>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EndpointList {
     pub model: String,
@@ -120,6 +148,7 @@ pub enum Response {
     PinCost(Option<CostChange>),
     Completions(Vec<Completion>),
     Dequeued(Vec<Queued>),
+    Goal(Option<GoalInfo>),
     Ok,
 }
 
@@ -136,6 +165,10 @@ pub enum Event {
         generation: String,
         queue: Vec<Queued>,
     },
+    GoalChanged {
+        goal: Option<GoalInfo>,
+        notice: Option<String>,
+    },
     Resync,
 }
 
@@ -147,6 +180,8 @@ pub struct Hello {
     pub generations: Vec<Generation>,
     pub pins: std::collections::HashMap<String, Pin>,
     pub queues: std::collections::HashMap<String, Vec<Queued>>,
+    #[serde(default)]
+    pub goal: Option<GoalInfo>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

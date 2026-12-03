@@ -94,6 +94,8 @@ pub struct UserPayload {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash: Option<UserBash>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -277,6 +279,17 @@ impl Node {
         }
     }
 
+    pub fn user(&self) -> Option<&UserPayload> {
+        match &self.body {
+            Body::User(u) => Some(u),
+            Body::Turn(_) => None,
+        }
+    }
+
+    pub fn is_reset(&self) -> bool {
+        self.user().is_some_and(|u| u.reset)
+    }
+
     pub fn user_text(&self) -> Option<&str> {
         match &self.body {
             Body::User(u) => Some(&u.text),
@@ -394,6 +407,25 @@ impl Node {
             }
         }
     }
+}
+
+pub fn context_used(path: &[Node]) -> u64 {
+    for node in path.iter().rev() {
+        if node.is_reset() {
+            return 0;
+        }
+        if let Some(t) = node.turn()
+            && !matches!(t.message.pi_stop_reason(), Some("aborted" | "error"))
+            && let Some(usage) = t.message.usage()
+        {
+            return usage.total;
+        }
+    }
+    0
+}
+
+pub fn context_percent(used: u64, window: u64) -> Option<f64> {
+    (window > 0).then(|| used as f64 * 100.0 / window as f64)
 }
 
 pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {

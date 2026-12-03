@@ -1,7 +1,7 @@
 use std::{sync::OnceLock, time::Instant};
 
 use rai_protocol::{EndpointRow, QueueKind, SandboxState};
-use rai_tree::{SandboxMode, one_line};
+use rai_tree::{SandboxMode, context_percent, context_used, one_line};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -464,20 +464,13 @@ fn context_tokens(n: u64) -> String {
 
 fn context(app: &App) -> Span<'static> {
     let window = app.current_model().map_or(0, |m| m.context_window);
-    let used = app
-        .conv
-        .nodes
-        .iter()
-        .rev()
-        .filter_map(|n| n.turn())
-        .filter(|t| !matches!(t.message.pi_stop_reason(), Some("aborted" | "error")))
-        .find_map(|t| t.message.usage())
-        .map_or(0, |u| u.total);
-    let (text, percent) = if window > 0 {
-        let percent = used as f64 * 100.0 / window as f64;
-        (format!("{used}/{} ({}%)", context_tokens(window), fixed(percent, 1)), percent)
-    } else {
-        (format!("?/{} (?)", context_tokens(window)), 0.0)
+    let used = context_used(&app.conv.nodes);
+    let (text, percent) = match context_percent(used, window) {
+        Some(percent) => (
+            format!("{used}/{} ({}%)", context_tokens(window), fixed(percent, 1)),
+            percent,
+        ),
+        None => (format!("?/{} (?)", context_tokens(window)), 0.0),
     };
     let color = if percent > 90.0 {
         ERROR
@@ -566,7 +559,16 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .key()
         .map(|key| format!("sub:{key}"));
     let viewing = app.conv.spawned_by().map(|_| "subagent (ctrl+g to return)".to_string());
-    let right = [viewing, app.daybreak_label(), sandbox, Some(model), subagent, thinking]
+    let right = [
+        viewing,
+        app.goal_label(),
+        app.clear_next.then(|| "clear next".to_string()),
+        app.daybreak_label(),
+        sandbox,
+        Some(model),
+        subagent,
+        thinking,
+    ]
         .into_iter()
         .flatten()
         .collect::<Vec<String>>()

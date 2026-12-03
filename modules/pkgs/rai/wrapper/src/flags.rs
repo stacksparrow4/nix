@@ -3,7 +3,7 @@ use std::env;
 use crate::{
     Args,
     daybreak::Daybreak,
-    project_config::{self, Project, SubagentModel},
+    project_config::{self, GoalLimit, Project, SubagentModel},
     workspace::Profile,
 };
 
@@ -56,6 +56,8 @@ pub struct Flags {
     pub model: Option<String>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: Option<SubagentModel>,
+    pub default_goal: Option<String>,
+    pub goal_limit: Option<GoalLimit>,
     pub project: Project,
 }
 
@@ -127,12 +129,20 @@ impl Flags {
             .daybreak
             .or_else(|| project.as_ref().and_then(|(_, c)| c.daybreak));
 
+        let default_goal = project
+            .as_ref()
+            .and_then(|(_, c)| c.default_goal.clone())
+            .filter(|g| !g.trim().is_empty());
+        let goal_limit = project.as_ref().and_then(|(_, c)| c.goal_limit);
+
         Ok(Flags {
             profile,
             mode,
             model: args.model.clone(),
             daybreak,
             subagent_model,
+            default_goal,
+            goal_limit,
             project: Project {
                 config: project.map(|(_, config)| config),
                 agents_md,

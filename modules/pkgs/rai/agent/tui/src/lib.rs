@@ -71,6 +71,8 @@ pub async fn run(
     model: String,
     daybreak: Option<Daybreak>,
     subagent_model: SubagentModel,
+    default_goal: Option<String>,
+    goal_limit: Option<f64>,
 ) -> Result<(), String> {
     let (local_tx, mut local_rx) = mpsc::unbounded_channel::<Local>();
 
@@ -92,7 +94,17 @@ pub async fn run(
         }
     };
 
-    let mut app = App::new(conn, local_tx, session, mode, model, daybreak, subagent_model);
+    let mut app = App::new(
+        conn,
+        local_tx,
+        session,
+        mode,
+        model,
+        daybreak,
+        subagent_model,
+        default_goal,
+        goal_limit,
+    );
     app.on_hello(hello);
     let mut events = EventStream::new();
     let mut exit_error: Option<String> = None;

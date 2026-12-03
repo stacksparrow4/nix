@@ -6,8 +6,8 @@ use std::{
 
 use rai_client::{Connection, Incoming};
 use rai_protocol::{
-    Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, Hello,
-    INHERIT, ModelInfo, OPENROUTER, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
+    Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, GoalInfo,
+    Hello, INHERIT, ModelInfo, OPENROUTER, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
     SandboxState, SubagentModel, Submitted, routable,
 };
 use rai_tree::{
@@ -56,6 +56,7 @@ enum Pending {
     Pin,
     RefreshPin,
     Subagents,
+    Goal,
     Complete {
         word: Word,
         text: String,
@@ -66,6 +67,7 @@ enum Pending {
 pub enum Local {
     Submitted {
         text: String,
+        reset: bool,
         result: Result<Submitted, String>,
     },
 }
@@ -244,6 +246,10 @@ pub struct App {
     endpoint_return: Mode,
     pub quit: bool,
     pub yank: Option<String>,
+    pub goal: Option<GoalInfo>,
+    pub goal_limit: Option<f64>,
+    default_goal: Option<String>,
+    pub clear_next: bool,
 }
 
 impl App {
@@ -255,6 +261,8 @@ impl App {
         model: String,
         daybreak: Option<Daybreak>,
         subagent_model: SubagentModel,
+        default_goal: Option<String>,
+        goal_limit: Option<f64>,
     ) -> App {
         App {
             conn,
@@ -315,6 +323,10 @@ impl App {
             endpoint_return: Mode::Insert,
             quit: false,
             yank: None,
+            goal: None,
+            goal_limit,
+            default_goal,
+            clear_next: false,
         }
     }
 
@@ -678,6 +690,7 @@ impl App {
         self.models = hello.models;
         self.pins = hello.pins;
         self.queues = hello.queues;
+        self.goal = hello.goal;
         self.gens = hello
             .generations
             .into_iter()
@@ -721,11 +734,13 @@ impl App {
             } => self.on_submitted(submitted),
             Local::Submitted {
                 text,
+                reset,
                 result: Err(e),
             } => {
                 if self.editor.is_empty() {
                     self.editor.set(&text);
                 }
+                self.clear_next |= reset;
                 self.error(e);
             }
         }
@@ -883,6 +898,7 @@ impl App {
             }
             (Pending::Complete { .. }, _) => {}
             (Pending::Restore, Ok(Response::Dequeued(queued))) => self.restore_queue(queued),
+            (Pending::Goal, Ok(Response::Submitted(submitted))) => self.on_submitted(submitted),
             (Pending::Queue(text), Err(e)) => {
                 self.restore_queue(vec![Queued {
                     kind: QueueKind::Steer,
@@ -931,6 +947,12 @@ impl App {
                 }
             }
             Event::SandboxReady(info) | Event::SandboxGone(info) => self.sandbox_event(info),
+            Event::GoalChanged { goal, notice } => {
+                self.goal = goal;
+                if let Some(notice) = notice {
+                    self.info(notice);
+                }
+            }
             Event::Resync => {
                 self.cache.clear();
                 self.children_of(None);
@@ -994,7 +1016,7 @@ impl App {
 
         let queued = node.kind() == NodeKind::User
             && node.parent_id == self.cursor
-            && self.viewed_generation().is_some();
+            && (self.viewed_generation().is_some() || self.goal.is_some());
         if queued && self.follow {
             self.tps_track = Some(TpsTrack {
                 root: node.id.clone(),
@@ -1164,6 +1186,11 @@ impl App {
         }
         if self.abort_viewed() {
             self.last_ctrl_c = None;
+            return;
+        }
+        if self.goal.as_ref().is_some_and(|g| g.retrying) {
+            self.last_ctrl_c = None;
+            self.send(Request::GoalCancel, Pending::Goal);
             return;
         }
         let now = Instant::now();
@@ -1939,6 +1966,21 @@ impl App {
             self.btw(question.trim());
             return;
         }
+        if let Some(objective) = input
+            .strip_prefix("goal")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            let objective = objective.trim();
+            let objective = match objective.is_empty() {
+                true => self.default_goal.clone(),
+                false => Some(objective.to_string()),
+            };
+            match objective {
+                Some(objective) => self.start_goal(Some(objective)),
+                None => self.error("Usage: /goal <objective>"),
+            }
+            return;
+        }
         let mut parts = input.split_whitespace();
         let name = parts.next().unwrap_or("");
         let args: Vec<&str> = parts.collect();
@@ -1952,6 +1994,12 @@ impl App {
             "or-model" if args == ["subagent"] => self.open_endpoints(ModelTarget::Subagent),
             "or-model" => self.error("/or-model takes no arguments, or 'subagent'"),
             "daybreak" => self.set_daybreak(&args),
+            "clear" if args.is_empty() => self.toggle_clear(),
+            "clear" => self.error("/clear takes no arguments"),
+            "goal-resume" if args.is_empty() => self.start_goal(None),
+            "goal-resume" => self.error("/goal-resume takes no arguments"),
+            "goal-limit" => self.set_goal_limit(&args),
+            "goal-last-lap" => self.goal_last_lap(&args),
             "subagent-model" | "parent" => {
                 self.editor.take();
                 self.subagent_command(name, &args);
@@ -1996,7 +2044,7 @@ impl App {
         }
         let question = question.to_string();
         let parent = self.stable_node();
-        if self.submit_to(parent, question) {
+        if self.submit_to(parent, question, false) {
             self.editor.take();
         }
     }
@@ -2036,27 +2084,166 @@ impl App {
             return;
         }
         let text = self.editor.text();
-        if self.submit_to(self.cursor.clone(), text) {
+        let reset = self.clear_next;
+        if self.submit_to(self.cursor.clone(), text, reset) {
+            self.clear_next = false;
             self.editor.take();
         }
     }
 
-    fn submit_to(&mut self, parent: Option<NodeId>, text: String) -> bool {
+    fn ready_sandbox(&mut self) -> Option<SandboxInfo> {
         let Some(sandbox) = self.selected_sandbox().cloned() else {
             self.error("No sandbox available");
-            return false;
+            return None;
         };
         match (sandbox.state, sandbox.mode) {
-            (SandboxState::Ready, _) => {}
+            (SandboxState::Ready, _) => Some(sandbox),
             (SandboxState::Gone, SandboxMode::Session) => {
                 self.error("Sandbox gone");
-                return false;
+                None
             }
             _ => {
                 self.error("Sandbox starting");
-                return false;
+                None
             }
         }
+    }
+
+    pub fn goal_label(&self) -> Option<String> {
+        let goal = self.goal.as_ref()?;
+        Some(
+            if goal.retrying {
+                "goal (retrying)"
+            } else if goal.handover {
+                "goal (handover)"
+            } else if goal.last_lap {
+                "goal (last lap)"
+            } else {
+                "goal"
+            }
+            .to_string(),
+        )
+    }
+
+    fn toggle_clear(&mut self) {
+        if self.busy() {
+            self.error("Cannot clear the context while generating");
+            return;
+        }
+        self.editor.take();
+        self.clear_next = !self.clear_next;
+        self.info(match self.clear_next {
+            true => "The context will be cleared for the next message",
+            false => "Context clear cancelled",
+        });
+    }
+
+    fn start_goal(&mut self, objective: Option<String>) {
+        if self.conv.spawned_by().is_some() {
+            self.error("Subagent conversations are read-only; press ctrl+g or run /parent to return");
+            return;
+        }
+        if !self.conv.is_loaded_for(&self.cursor) {
+            self.error("Conversation is still loading");
+            return;
+        }
+        let generation = self.viewed_generation();
+        if generation.is_none()
+            && let Some(last) = self.conv.nodes.last()
+            && self.cursor.as_ref() == Some(&last.id)
+            && last.status.is_running()
+        {
+            self.error("Cannot start a goal under a node that is still generating");
+            return;
+        }
+        let Some(sandbox) = self.ready_sandbox() else {
+            return;
+        };
+        self.editor.take();
+        let request = Request::GoalStart {
+            objective,
+            parent: self.cursor.clone(),
+            generation,
+            sandbox: sandbox.id,
+            model: self.model.clone(),
+            thinking: self.effective_thinking(),
+            daybreak: self.daybreak,
+            subagent_model: self.subagent_model.clone(),
+            limit: self.goal_limit,
+        };
+        self.send(request, Pending::Goal);
+    }
+
+    fn set_goal_limit(&mut self, args: &[&str]) {
+        let value = args.join("");
+        match value.as_str() {
+            "" => {
+                self.editor.take();
+                let text = match self.goal_limit {
+                    Some(limit) => format!("Goal limit: {limit}%"),
+                    None => "Goal limit: off".to_string(),
+                };
+                self.info(text);
+            }
+            "now" => {
+                if self.goal.is_none() {
+                    self.error("No active goal.");
+                    return;
+                }
+                self.editor.take();
+                self.send(Request::GoalHandover, Pending::Goal);
+            }
+            "off" => {
+                self.editor.take();
+                self.goal_limit = None;
+                self.info("Goal limit disabled.");
+                if self.goal.is_some() {
+                    self.send(Request::GoalLimit { limit: None }, Pending::Goal);
+                }
+            }
+            value => {
+                let percent = value
+                    .strip_suffix('%')
+                    .unwrap_or(value)
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|p| *p > 0.0 && *p <= 100.0);
+                let Some(percent) = percent else {
+                    self.error("Usage: /goal-limit <percent>% | off | now");
+                    return;
+                };
+                self.editor.take();
+                self.goal_limit = Some(percent);
+                self.info(format!("Goal limit set to {percent}%"));
+                if self.goal.is_some() {
+                    self.send(Request::GoalLimit { limit: Some(percent) }, Pending::Goal);
+                }
+            }
+        }
+    }
+
+    fn goal_last_lap(&mut self, args: &[&str]) {
+        let value = match args {
+            [] => None,
+            ["on"] => Some(true),
+            ["off"] => Some(false),
+            _ => {
+                self.error("Usage: /goal-last-lap [on|off]");
+                return;
+            }
+        };
+        if self.goal.is_none() {
+            self.error("No active goal.");
+            return;
+        }
+        self.editor.take();
+        self.send(Request::GoalLastLap { value }, Pending::Goal);
+    }
+
+    fn submit_to(&mut self, parent: Option<NodeId>, text: String, reset: bool) -> bool {
+        let Some(sandbox) = self.ready_sandbox() else {
+            return false;
+        };
         let conn = self.conn.clone();
         let local = self.local.clone();
         let model = self.model.clone();
@@ -2072,13 +2259,18 @@ impl App {
                 thinking,
                 daybreak,
                 subagent_model,
+                reset,
             };
             let result = match conn.request(request).await {
                 Ok(Response::Submitted(submitted)) => Ok(submitted),
                 Ok(other) => Err(format!("Unexpected response from server: {other:?}")),
                 Err(e) => Err(e),
             };
-            let _ = local.send(Local::Submitted { text, result });
+            let _ = local.send(Local::Submitted {
+                text,
+                reset,
+                result,
+            });
         });
         true
     }

@@ -117,6 +117,8 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<String>) -> 
         "model": flags.model,
         "daybreak": flags.daybreak,
         "subagent_model": flags.subagent_model,
+        "default_goal": flags.default_goal,
+        "goal_limit": flags.goal_limit,
     });
     fs::write(&config_path, config.to_string())
         .map_err(|e| format!("Failed to write client config: {e}"))?;

@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use rai_agent::{
-    Outcome, RunContext, SANDBOX_GONE, ToolEnd,
+    Outcome, RunContext, SANDBOX_GONE, ToolEnd, TurnEnd,
     bash::MAX_BYTES,
     task::{Spawner, Task},
 };
@@ -64,6 +64,7 @@ impl Spawner for SubagentSpawner<'_> {
             body: Body::User(UserPayload {
                 text: task.prompt.to_string(),
                 bash: None,
+                reset: false,
             }),
             status: NodeStatus::Complete,
             stop_reason: None,
@@ -107,6 +108,8 @@ impl Spawner for SubagentSpawner<'_> {
                     daybreak: model.daybreak,
                     cancel: &cancel,
                     steer_pending: &|| false,
+                    turn_end: &|_| TurnEnd::Continue,
+                    goal: false,
                     spawner: None,
                 },
                 &id,
@@ -115,7 +118,7 @@ impl Spawner for SubagentSpawner<'_> {
 
         let report = self.report(store.leaf.into_inner().unwrap()).await;
         let (content, is_error, end) = match outcome {
-            Outcome::Done | Outcome::Steered => {
+            Outcome::Done | Outcome::Steered | Outcome::GoalComplete => {
                 let report = match report.is_empty() {
                     true => EMPTY_REPORT.to_string(),
                     false => report,
@@ -123,6 +126,14 @@ impl Spawner for SubagentSpawner<'_> {
                 (report, false, ToolEnd::Done)
             }
             Outcome::Aborted => ("Subagent aborted".to_string(), true, ToolEnd::Aborted),
+            Outcome::TurnLimit => {
+                let e = format!("Turn limit of {} reached", agent.max_turns);
+                let content = match report.is_empty() {
+                    true => format!("Subagent failed: {e}"),
+                    false => format!("Subagent failed: {e}\n\nLast output:\n{report}"),
+                };
+                (content, true, ToolEnd::Done)
+            }
             Outcome::Error(e) if e == SANDBOX_GONE => (e, true, ToolEnd::SandboxGone),
             Outcome::Error(e) => {
                 let content = match report.is_empty() {

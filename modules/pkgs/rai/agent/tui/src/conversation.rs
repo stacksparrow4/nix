@@ -256,7 +256,30 @@ fn blank_bg(width: usize, bg: Color) -> Line<'static> {
     Line::from(Span::raw(" ".repeat(width))).style(Style::default().bg(bg))
 }
 
+fn reset_marker(width: usize) -> Line<'static> {
+    let label = " Context cleared ";
+    let side = width.saturating_sub(label.len()) / 2;
+    let rest = width.saturating_sub(side + label.len());
+    Line::from(Span::styled(
+        format!("{}{label}{}", "─".repeat(side), "─".repeat(rest)),
+        fg(DIM),
+    ))
+}
+
 fn render_node(node: &Node, lead: bool, ctx: &Render) -> Vec<Line<'static>> {
+    if !node.is_reset() {
+        return render_body(node, lead, ctx);
+    }
+    let mut out = vec![];
+    if lead {
+        out.push(Line::default());
+    }
+    out.push(reset_marker(ctx.view.width));
+    out.extend(render_body(node, true, ctx));
+    out
+}
+
+fn render_body(node: &Node, lead: bool, ctx: &Render) -> Vec<Line<'static>> {
     let view = ctx.view;
     let inner = view.width.saturating_sub(2).max(1);
     match &node.body {
