@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::daybreak::Daybreak;
+use crate::{daybreak::Daybreak, notes::NotesName};
 
 pub const CONFIG_FILE: &str = "rai-config.json";
 pub const AGENTS_FILE: &str = "AGENTS.md";
@@ -29,6 +29,7 @@ pub struct RaiConfig {
     pub subagent_model: Option<SubagentModel>,
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
+    pub notes: Option<NotesName>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

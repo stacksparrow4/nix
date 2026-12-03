@@ -9,18 +9,25 @@ use serde_json::json;
 
 use crate::{
     flags::Mode,
+    notes::NotesFs,
     volumes::{VolAccess, VolType, volume},
     workspace::Workspace,
 };
 
 const GUEST_DIR: &str = "/tmp/rai-tools";
 const SOCKET_NAME: &str = "rai-tools.sock";
+const NOTES_DIR: &str = "/notes";
+
+pub struct Running {
+    pub child: Child,
+    _notes: Option<NotesFs>,
+}
 
 pub fn socket(workspace: &Workspace, id: &str) -> PathBuf {
     workspace.sandbox_dir(id).join(SOCKET_NAME)
 }
 
-pub fn spawn(workspace: &Workspace, id: &str, mode: Mode) -> Result<Child, String> {
+pub fn spawn(workspace: &Workspace, id: &str, mode: Mode) -> Result<Running, String> {
     let tools = env::var("SPRRW_RAI_TOOLS").map_err(|_| "SPRRW_RAI_TOOLS is not set")?;
 
     let dir = workspace.sandbox_dir(id);
@@ -38,11 +45,25 @@ pub fn spawn(workspace: &Workspace, id: &str, mode: Mode) -> Result<Child, Strin
         .open(&log_path)
         .map_err(|e| format!("Failed to open {}: {e}", log_path.display()))?;
 
+    let notes = workspace
+        .notes_dir()?
+        .as_deref()
+        .map(NotesFs::mount)
+        .transpose()?;
+
     let mut cmd = Command::new("box");
     cmd.arg("--docker")
         .args(volume(dir.display(), GUEST_DIR, VolAccess::Rw, VolType::Dir))
-        .args(mode.box_args())
-        .arg("--")
+        .args(mode.box_args());
+    if let Some(notes) = &notes {
+        cmd.args(volume(
+            notes.path().display(),
+            NOTES_DIR,
+            VolAccess::Rw,
+            VolType::Dir,
+        ));
+    }
+    cmd.arg("--")
         .arg(tools)
         .arg(format!("{GUEST_DIR}/{SOCKET_NAME}"))
         .stdin(Stdio::null())
@@ -52,8 +73,14 @@ pub fn spawn(workspace: &Workspace, id: &str, mode: Mode) -> Result<Child, Strin
         cmd.current_dir(cwd);
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("Failed to start sandbox {id}: {e}"))
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start sandbox {id}: {e}"))?;
+
+    Ok(Running {
+        child,
+        _notes: notes,
+    })
 }
 
 pub fn cleanup(workspace: &Workspace, id: &str) {

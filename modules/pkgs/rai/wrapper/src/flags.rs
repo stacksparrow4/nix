@@ -3,6 +3,7 @@ use std::env;
 use crate::{
     Args,
     daybreak::Daybreak,
+    notes::NotesName,
     project_config::{self, GoalLimit, Project, SubagentModel},
     workspace::Profile,
 };
@@ -58,6 +59,7 @@ pub struct Flags {
     pub subagent_model: Option<SubagentModel>,
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
+    pub notes: Option<NotesName>,
     pub project: Project,
 }
 
@@ -135,6 +137,20 @@ impl Flags {
             .filter(|g| !g.trim().is_empty());
         let goal_limit = project.as_ref().and_then(|(_, c)| c.goal_limit);
 
+        let notes = match (
+            project.as_ref().and_then(|(path, c)| Some((path, c.notes.as_ref()?))),
+            &args.notes,
+        ) {
+            (Some((path, fixed)), Some(requested)) if fixed != requested => {
+                return Err(format!(
+                    "Notes '{requested}' conflicts with \"notes\" '{fixed}' in {}",
+                    path.display()
+                ));
+            }
+            (Some((_, fixed)), _) => Some(fixed.clone()),
+            (None, requested) => requested.clone(),
+        };
+
         Ok(Flags {
             profile,
             mode,
@@ -143,6 +159,7 @@ impl Flags {
             subagent_model,
             default_goal,
             goal_limit,
+            notes,
             project: Project {
                 config: project.map(|(_, config)| config),
                 agents_md,

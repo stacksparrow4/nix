@@ -8,6 +8,7 @@ mod config;
 mod daybreak;
 mod flags;
 mod lock;
+mod notes;
 mod project_config;
 mod prompt;
 mod sandbox;
@@ -63,6 +64,10 @@ pub struct Args {
         default_missing_value = "blue"
     )]
     daybreak: Option<daybreak::Daybreak>,
+
+    /// Mount the named notes store at /notes (~/.local/state/rai/notes/<NAME>)
+    #[arg(short, long, value_name = "NAME", conflicts_with_all = ["search", "bare"])]
+    notes: Option<notes::NotesName>,
 }
 
 fn main() {
@@ -89,6 +94,6 @@ fn run() -> Result<(), String> {
     }
 
     let flags = Flags::from_args(&args)?;
-    let workspace = Workspace::resolve(flags.share_cwd(), flags.profile)?;
+    let workspace = Workspace::resolve(flags.share_cwd(), flags.profile, flags.notes.clone())?;
     client::launch(&workspace, &flags)
 }

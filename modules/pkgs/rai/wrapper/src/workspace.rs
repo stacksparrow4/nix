@@ -6,6 +6,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::notes::NotesName;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
@@ -33,10 +35,15 @@ pub struct Workspace {
     pub dir: PathBuf,
     pub cwd: Option<PathBuf>,
     pub profile: Profile,
+    pub notes: Option<NotesName>,
 }
 
 impl Workspace {
-    pub fn resolve(share_cwd: bool, profile: Profile) -> Result<Workspace, String> {
+    pub fn resolve(
+        share_cwd: bool,
+        profile: Profile,
+        notes: Option<NotesName>,
+    ) -> Result<Workspace, String> {
         let root = state_root()?.join("workspaces");
 
         let (name, cwd) = match profile {
@@ -50,12 +57,17 @@ impl Workspace {
             }
             Profile::Standard => ("general".to_string(), None),
         };
+        let name = match &notes {
+            Some(notes) => format!("{name}@{notes}"),
+            None => name,
+        };
 
         let workspace = Workspace {
             dir: root.join(&name),
             name,
             cwd,
             profile,
+            notes,
         };
 
         workspace.ensure_dirs()?;
@@ -69,11 +81,19 @@ impl Workspace {
     }
 
     fn ensure_dirs(&self) -> Result<(), String> {
-        for dir in [self.db_dir(), self.run_dir(), self.sandboxes_dir()] {
+        let dirs = [self.db_dir(), self.run_dir(), self.sandboxes_dir()];
+        for dir in dirs.into_iter().chain(self.notes_dir()?) {
             fs::create_dir_all(&dir)
                 .map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
         }
         Ok(())
+    }
+
+    pub fn notes_dir(&self) -> Result<Option<PathBuf>, String> {
+        Ok(match &self.notes {
+            Some(notes) => Some(state_root()?.join("notes").join(notes.as_str())),
+            None => None,
+        })
     }
 
     pub fn db_dir(&self) -> PathBuf {

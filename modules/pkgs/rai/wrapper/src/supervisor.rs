@@ -6,7 +6,7 @@ use std::{
         unix::{net::UnixStream, process::CommandExt},
     },
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -19,6 +19,7 @@ use crate::{
     client::hold_connection,
     config,
     flags::Mode,
+    notes::NotesName,
     project_config::{self, Project},
     prompt::{subagent_system_prompt, system_prompt},
     sandbox, signals,
@@ -41,12 +42,13 @@ struct SupervisorPlan {
     dir: PathBuf,
     cwd: Option<PathBuf>,
     profile: Profile,
+    notes: Option<NotesName>,
     user_config: PathBuf,
 }
 
 struct Shared {
     mode: Mode,
-    child: Option<Child>,
+    child: Option<sandbox::Running>,
     started: Instant,
     delay: Duration,
     next: Instant,
@@ -68,8 +70,8 @@ impl Shared {
     }
 
     fn tick(&mut self, workspace: &Workspace) {
-        if let Some(child) = &mut self.child {
-            match child.try_wait() {
+        if let Some(sandbox) = &mut self.child {
+            match sandbox.child.try_wait() {
                 Ok(None) => return,
                 Ok(Some(status)) => eprintln!("sandbox {} exited ({status})", self.id()),
                 Err(e) => eprintln!("Failed to poll sandbox {}: {e}", self.id()),
@@ -90,7 +92,7 @@ impl Shared {
 
         self.started = Instant::now();
         match sandbox::spawn(workspace, self.id(), self.mode) {
-            Ok(child) => self.child = Some(child),
+            Ok(sandbox) => self.child = Some(sandbox),
             Err(e) => {
                 eprintln!("{e}");
                 self.delay = (self.delay * 2).min(RESTART_MAX);
@@ -100,8 +102,8 @@ impl Shared {
     }
 
     fn stop(&mut self, workspace: &Workspace) {
-        if let Some(child) = &mut self.child {
-            sandbox::terminate(child);
+        if let Some(sandbox) = &mut self.child {
+            sandbox::terminate(&mut sandbox.child);
         }
         sandbox::cleanup(workspace, self.id());
     }
@@ -126,6 +128,7 @@ pub fn spawn(
         dir: workspace.dir.clone(),
         cwd: workspace.cwd.clone(),
         profile: workspace.profile,
+        notes: workspace.notes.clone(),
         user_config,
     })
     .expect("Failed to serialize supervisor plan");
@@ -212,6 +215,7 @@ pub fn run() -> Result<(), String> {
         dir: plan.dir,
         cwd: plan.cwd,
         profile: plan.profile,
+        notes: plan.notes,
     };
 
     let project = project_config::load_snapshot(&workspace.project_config_snapshot())?;
@@ -238,11 +242,13 @@ pub fn run() -> Result<(), String> {
         "system_prompt": system_prompt(
             workspace.profile,
             workspace.cwd.is_some(),
+            workspace.notes.is_some(),
             project.agents_md.as_deref(),
         ),
         "subagent_system_prompt": subagent_system_prompt(
             workspace.profile,
             workspace.cwd.is_some(),
+            workspace.notes.is_some(),
             project.agents_md.as_deref(),
         ),
         "pi_bridge": pi_bridge,

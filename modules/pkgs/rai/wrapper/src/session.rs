@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     flags::Mode,
+    notes::NotesName,
     sandbox, signals,
     workspace::{Profile, Workspace},
 };
@@ -27,6 +28,7 @@ struct SandboxPlan {
     workspace: String,
     dir: PathBuf,
     id: String,
+    notes: Option<NotesName>,
 }
 
 pub fn new_id() -> Result<String, String> {
@@ -42,6 +44,7 @@ pub fn spawn(workspace: &Workspace, id: &str) -> Result<Child, String> {
         workspace: workspace.name.clone(),
         dir: workspace.dir.clone(),
         id: id.to_string(),
+        notes: workspace.notes.clone(),
     })
     .expect("Failed to serialize sandbox plan");
 
@@ -115,10 +118,11 @@ pub fn run() -> Result<(), String> {
         dir: plan.dir,
         cwd: None,
         profile: Profile::Standard,
+        notes: plan.notes,
     };
 
-    let mut child = match sandbox::spawn(&workspace, &plan.id, Mode::Session) {
-        Ok(child) => child,
+    let mut sandbox = match sandbox::spawn(&workspace, &plan.id, Mode::Session) {
+        Ok(sandbox) => sandbox,
         Err(e) => {
             sandbox::cleanup(&workspace, &plan.id);
             return Err(e);
@@ -126,7 +130,7 @@ pub fn run() -> Result<(), String> {
     };
 
     loop {
-        match child.try_wait() {
+        match sandbox.child.try_wait() {
             Ok(Some(status)) => {
                 eprintln!("session sandbox {} exited ({status})", plan.id);
                 break;
@@ -139,7 +143,7 @@ pub fn run() -> Result<(), String> {
         }
 
         if signals::stopped() {
-            sandbox::terminate(&mut child);
+            sandbox::terminate(&mut sandbox.child);
             break;
         }
 

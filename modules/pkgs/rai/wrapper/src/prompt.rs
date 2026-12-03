@@ -1,6 +1,15 @@
-use crate::{project_config::AGENTS_FILE, workspace::Profile};
+use crate::{
+    notes::{DIR_MAX_ENTRIES, NAME_MAX_BYTES, NOTE_MAX_BYTES},
+    project_config::AGENTS_FILE,
+    workspace::Profile,
+};
 
-pub fn system_prompt(profile: Profile, cwd: bool, agents_md: Option<&str>) -> String {
+pub fn system_prompt(
+    profile: Profile,
+    cwd: bool,
+    notes: bool,
+    agents_md: Option<&str>,
+) -> String {
     if profile == Profile::Bare {
         return String::from("You are a technical assistant.");
     }
@@ -17,7 +26,7 @@ pub fn system_prompt(profile: Profile, cwd: bool, agents_md: Option<&str>) -> St
         );
     }
 
-    let guidelines = bullets(guidelines(cwd, Role::Main));
+    let guidelines = bullets(guidelines(cwd, notes, Role::Main));
     let context = agents_md.map(project_context).unwrap_or_default();
 
     format!(
@@ -26,16 +35,21 @@ pub fn system_prompt(profile: Profile, cwd: bool, agents_md: Option<&str>) -> St
     )
 }
 
-pub fn subagent_system_prompt(profile: Profile, cwd: bool, agents_md: Option<&str>) -> String {
+pub fn subagent_system_prompt(
+    profile: Profile,
+    cwd: bool,
+    notes: bool,
+    agents_md: Option<&str>,
+) -> String {
     if profile != Profile::Standard {
-        return system_prompt(profile, cwd, agents_md);
+        return system_prompt(profile, cwd, notes, agents_md);
     }
 
     let date = format!(
         "Current date: {}",
         chrono::Local::now().format("%A, %B %-d, %Y")
     );
-    let guidelines = bullets(guidelines(cwd, Role::Subagent));
+    let guidelines = bullets(guidelines(cwd, notes, Role::Subagent));
     let context = agents_md.map(project_context).unwrap_or_default();
 
     format!(
@@ -51,7 +65,7 @@ enum Role {
     Subagent,
 }
 
-fn bullets(lines: Vec<&'static str>) -> String {
+fn bullets(lines: Vec<String>) -> String {
     lines
         .into_iter()
         .map(|g| format!("- {g}"))
@@ -67,8 +81,20 @@ fn project_context(contents: &str) -> String {
     )
 }
 
-fn guidelines(cwd: bool, role: Role) -> Vec<&'static str> {
-    let mut guidelines = vec![
+fn notes_guideline() -> String {
+    format!(
+        "Persistent notes are stored in the directory /notes. Search notes before \
+        starting a task. Maintain up to date notes, this means adding, editing, deleting \
+        and refactoring/reorganising notes to ensure they are neat. To avoid flooding \
+        agent context, notes have limits: files ≤{NOTE_MAX_BYTES} bytes, names \
+        ≤{NAME_MAX_BYTES} bytes, ≤{DIR_MAX_ENTRIES} entries per directory. Do not \
+        immediately read all notes, keep your context clear by reading only notes \
+        related to your current work."
+    )
+}
+
+fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
+    let mut guidelines: Vec<&'static str> = vec![
         "Avoid recalling information about source available software and \
         instead answer definitively by cloning the source to /tmp and referring to it",
         "`uv` is available for Python packages",
@@ -97,4 +123,8 @@ fn guidelines(cwd: bool, role: Role) -> Vec<&'static str> {
     }
 
     guidelines
+        .into_iter()
+        .map(String::from)
+        .chain(notes.then(notes_guideline))
+        .collect()
 }
