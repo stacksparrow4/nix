@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::{
     markdown, shell,
     term::ansi,
-    text::{sanitize, wrap_styled},
+    text::{sanitize, truncate, width, wrap_styled},
     theme::*,
 };
 
@@ -487,14 +487,13 @@ fn tool_box(
                 Some(p) if !p.activity.is_empty() => format!(" {}", sanitize(&p.activity)),
                 _ => " starting…".to_string(),
             };
+            let spinner = crate::ui::spinner();
+            let room = inner.saturating_sub(width(spinner));
             rows.push(Line::default());
-            rows.extend(wrap_styled(
-                &[
-                    Span::styled(crate::ui::spinner(), fg(ACCENT)),
-                    Span::styled(status, fg(MUTED)),
-                ],
-                inner,
-            ));
+            rows.push(Line::from(vec![
+                Span::styled(spinner, fg(ACCENT)),
+                Span::styled(truncate(&status, room), fg(MUTED)),
+            ]));
         }
     }
 

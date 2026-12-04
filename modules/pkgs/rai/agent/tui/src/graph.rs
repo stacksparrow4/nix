@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use rai_tree::{ForkKind, NodeId, NodeKind, NodeStatus, NodeSummary, StopReason, ToolState};
+use rai_tree::{ForkKind, one_line, NodeId, NodeKind, NodeStatus, NodeSummary, StopReason, ToolState};
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
@@ -306,7 +306,7 @@ impl App {
             .nodes
             .get(fork_point)
             .and_then(|n| n.tools.last())
-            .map(|t| format!(" ({})", t.label))
+            .map(|t| format!(" ({})", one_line(&t.label, 60)))
             .unwrap_or_default();
         Some(format!("after turn {pos}{tool}"))
     }

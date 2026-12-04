@@ -11,6 +11,7 @@ pub const SUBAGENT_TOOL: &str = "subagent";
 const FORK_SELF_RESULT: &str = "Forked into a subagent.";
 const FORK_SIBLING_RESULT: &str = "Running in a separate subagent.";
 const FORK_PENDING_RESULT: &str = "Not yet run.";
+const ACTIVITY_MAX: usize = 1000;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -362,7 +363,7 @@ impl Node {
                             .lines()
                             .map(str::trim)
                             .find(|l| !l.is_empty())
-                            .map(|l| one_line(l, 200)),
+                            .map(|l| one_line(l, ACTIVITY_MAX)),
                         _ => None,
                     })
                 };
@@ -370,7 +371,7 @@ impl Node {
                     .tool_calls()
                     .iter()
                     .map(|c| ToolSummary {
-                        label: tool_label(c.name, c.arguments, 60),
+                        label: tool_label(c.name, c.arguments, ACTIVITY_MAX),
                         state: match t.tool_results.get(c.id) {
                             Some(r) if r.is_error => ToolState::Error,
                             Some(_) => ToolState::Ok,
