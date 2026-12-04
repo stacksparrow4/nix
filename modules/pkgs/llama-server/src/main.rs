@@ -1,5 +1,4 @@
 use std::{
-    env,
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -64,15 +63,8 @@ fn main() {
         ]);
         server_args.extend(["-m".to_string(), container_path]);
     } else {
-        if let Ok(models_dir) = env::var("LLAMA_SERVER_MODELS_DIR") {
-            mounts.extend(["-v".to_string(), format!("{}:/models:ro", models_dir)]);
-        }
-        server_args.extend(["--models-dir".to_string(), "/models".to_string()]);
-        server_args.push("--no-models-autoload".to_string());
-        if let Ok(preset_ini) = env::var("LLAMA_SERVER_PRESET_INI") {
-            mounts.extend(["-v".to_string(), format!("{}:/preset.ini:ro", preset_ini)]);
-            server_args.extend(["--models-preset".to_string(), "/preset.ini".to_string()]);
-        }
+        eprintln!("Model is required");
+        std::process::exit(1);
     }
 
     if Path::new(SOCKET).exists() {

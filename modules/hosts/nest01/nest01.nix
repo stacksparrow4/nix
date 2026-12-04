@@ -43,10 +43,8 @@
                 sec
                 sec-gui
                 gui
-                llama
                 pi
                 sprrw-pi
-                llama-qwen
                 sops
                 ssh
               ];
@@ -64,6 +62,7 @@
                     ++ (with self'.packages; [
                       noita-ew
                       rai
+                      llama-server
                     ]);
 
                   file.".background-image".source = ./bg.png;
@@ -77,6 +76,21 @@
                 };
 
               sprrw = {
+                ai.pi.models.providers.llama-local = {
+                  name = "llama.cpp";
+                  baseUrl = "http://localhost:8033/v1";
+                  api = "openai-completions";
+                  apiKey = "llama.cpp";
+                  models = [
+                    {
+                      id = "local";
+                      name = "Local llama.cpp";
+                      contextWindow = 16384;
+                      maxTokens = 16384;
+                    }
+                  ];
+                };
+
                 sops.opRef = "op://Private/nbui3ljmiwkx4aw2tvym6kkg4y";
               };
             };
