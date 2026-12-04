@@ -1157,6 +1157,7 @@ impl App {
         self.keymap.reset();
         self.graph_descend = false;
         if mode == Mode::Graph && self.mode != Mode::Search {
+            self.detailed = false;
             self.tree_sel = self.cursor_tree_item();
             self.graph_off = (0, 0);
             self.graph_msg = None;
