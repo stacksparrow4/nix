@@ -1,7 +1,7 @@
 use std::{sync::OnceLock, time::Instant};
 
-use rai_protocol::{EndpointRow, QueueKind, SandboxState};
-use rai_tree::{SandboxMode, context_percent, context_used, one_line};
+use rai_protocol::{EndpointRow, QueueKind, SandboxState, UsageSource};
+use rai_tree::{SandboxMode, context_percent, context_used, now_ms, one_line};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -504,6 +504,66 @@ fn truncate_spans(spans: Vec<Span<'static>>, max: usize) -> Vec<Span<'static>> {
     out
 }
 
+fn usage_delta(resets_at: Option<i64>) -> Option<String> {
+    let resets_at = resets_at?;
+    let ms = resets_at.saturating_sub(now_ms());
+    if ms <= 0 {
+        return Some("now".to_string());
+    }
+    let mins = ms / 60_000;
+    let days = mins / 1440;
+    let hours = (mins % 1440) / 60;
+    let minutes = mins % 60;
+    Some(if days > 0 {
+        if hours > 0 {
+            format!("{days}d{hours}h")
+        } else {
+            format!("{days}d")
+        }
+    } else if hours > 0 {
+        if minutes > 0 {
+            format!("{hours}h{minutes}m")
+        } else {
+            format!("{hours}h")
+        }
+    } else {
+        format!("{minutes}m")
+    })
+}
+
+fn session_cost(app: &App) -> f64 {
+    app.conv
+        .nodes
+        .iter()
+        .filter_map(|n| n.turn().and_then(|t| t.message.usage()))
+        .map(|u| u.cost)
+        .sum()
+}
+
+fn usage_span(app: &App) -> Option<Span<'static>> {
+    let info = app.usage.as_ref().filter(|info| info.model == app.model)?;
+    match info.source {
+        UsageSource::Openrouter => {
+            let credits = info.usage.credits.as_ref()?;
+            let remaining = credits.total_credits - credits.total_usage;
+            Some(Span::styled(
+                format!("{} used ({} left)", cost(session_cost(app)), cost(remaining)),
+                fg(DIM),
+            ))
+        }
+        UsageSource::Anthropic | UsageSource::Openai => {
+            let window = info.usage.primary.as_ref()?;
+            let reset = usage_delta(window.resets_at)
+                .map(|delta| format!(" (reset {delta})"))
+                .unwrap_or_default();
+            Some(Span::styled(
+                format!("Usage {}%{reset}", window.percent.round() as i64),
+                fg(DIM),
+            ))
+        }
+    }
+}
+
 fn footer(app: &App, w: usize) -> Line<'static> {
     let dim = fg(DIM);
     let mut parts: Vec<Span<'static>> = vec![];
@@ -525,6 +585,9 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     parts.push(context(app));
     if let Some(tps) = &app.tps {
         parts.push(Span::styled(tps.clone(), dim));
+    }
+    if let Some(usage) = usage_span(app) {
+        parts.push(usage);
     }
     if !app.gens.is_empty() {
         parts.push(Span::styled(format!("{} running", app.gens.len()), dim));

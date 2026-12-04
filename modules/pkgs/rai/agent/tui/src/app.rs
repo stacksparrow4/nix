@@ -8,7 +8,7 @@ use rai_client::{Connection, Incoming};
 use rai_protocol::{
     Completion, CostChange, DEFAULT_THINKING, Daybreak, EndpointList, EndpointRow, Event, GoalInfo,
     Hello, INHERIT, ModelInfo, OPENROUTER, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
-    SandboxState, SubagentModel, Submitted, routable,
+    SandboxState, SubagentModel, Submitted, UsageInfo, routable,
 };
 use rai_tree::{
     Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode,
@@ -28,6 +28,7 @@ use crate::{
 
 const DOUBLE_PRESS: Duration = Duration::from_millis(500);
 const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
+const USAGE_POLL: Duration = Duration::from_secs(120);
 
 struct TpsTrack {
     root: NodeId,
@@ -53,6 +54,7 @@ enum Pending {
     Restore,
     Queue(String),
     Endpoints,
+    Usage,
     Pin,
     RefreshPin,
     Subagents,
@@ -249,6 +251,9 @@ pub struct App {
     progress: HashMap<NodeId, Progress>,
     back: Vec<Back>,
     pub pins: HashMap<String, Pin>,
+    pub usage: Option<UsageInfo>,
+    usage_inflight: bool,
+    usage_due: Instant,
     pub endpoints: Vec<EndpointRow>,
     pub endpoint_model: String,
     pub endpoint_filter: String,
@@ -326,6 +331,9 @@ impl App {
             progress: HashMap::new(),
             back: vec![],
             pins: HashMap::new(),
+            usage: None,
+            usage_inflight: false,
+            usage_due: Instant::now(),
             endpoints: vec![],
             endpoint_model: String::new(),
             endpoint_filter: String::new(),
@@ -716,6 +724,7 @@ impl App {
             Pending::Attach,
         );
         self.refresh_pin();
+        self.request_usage(true);
         if self.current_model().is_some_and(routable) && !self.pins.contains_key(&self.model) {
             self.error(format!(
                 "No OpenRouter provider pinned for {}. Run /or-model to pin one.",
@@ -899,6 +908,11 @@ impl App {
                 self.pick_default_sandbox();
             }
             (Pending::Endpoints, Ok(Response::Endpoints(list))) => self.on_endpoints(list),
+            (Pending::Usage, Ok(Response::Usage(info))) => self.on_usage(info),
+            (Pending::Usage, Err(_)) => {
+                self.usage_inflight = false;
+                self.usage_due = Instant::now() + Duration::from_secs(30);
+            }
             (Pending::RefreshPin, Ok(Response::PinCost(change))) => {
                 if let Some(change) = change {
                     self.on_pin_cost(change);
@@ -938,6 +952,7 @@ impl App {
                 self.gens.remove(&g.id);
                 self.queues.remove(&g.id);
                 self.finished_leaf.insert(g.id.clone(), g.leaf_node_id.clone());
+                let refresh_usage = g.model == self.model;
                 if g.state == GenerationState::Error {
                     let error = g.error.unwrap_or_else(|| "Generation failed".to_string());
                     let shown = self
@@ -948,6 +963,9 @@ impl App {
                     if !shown {
                         self.error(error);
                     }
+                }
+                if refresh_usage {
+                    self.request_usage(true);
                 }
             }
             Event::QueueChanged { generation, queue } => {
@@ -1316,6 +1334,37 @@ impl App {
             ));
         }
         self.refresh_pin();
+        self.usage = None;
+        self.usage_inflight = false;
+        self.usage_due = Instant::now();
+        self.request_usage(true);
+    }
+
+    fn request_usage(&mut self, force: bool) {
+        if self.usage_inflight && !force {
+            return;
+        }
+        let Some(key) = self.current_model().map(ModelInfo::key) else {
+            return;
+        };
+        self.usage_inflight = true;
+        self.usage_due = Instant::now() + USAGE_POLL;
+        self.send(Request::Usage { model: key }, Pending::Usage);
+    }
+
+    pub fn tick(&mut self) {
+        if !self.usage_inflight && Instant::now() >= self.usage_due {
+            self.request_usage(false);
+        }
+    }
+
+    fn on_usage(&mut self, info: Option<UsageInfo>) {
+        self.usage_inflight = false;
+        if let Some(info) = info
+            && self.current_model().is_some_and(|m| m.key() == info.model)
+        {
+            self.usage = Some(info);
+        }
     }
 
     fn refresh_pin(&mut self) {

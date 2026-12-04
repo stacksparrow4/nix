@@ -249,6 +249,7 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             rows: rt.endpoints(&model).await?,
             model,
         })),
+        Request::Usage { model } => Ok(Response::Usage(rt.usage(&model).await)),
         Request::Pin { model, pin } => {
             rt.pin(model, pin)?;
             Ok(Response::Ok)

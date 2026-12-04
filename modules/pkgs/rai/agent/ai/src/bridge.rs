@@ -17,7 +17,9 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 
-use crate::{AssistantMessage, Daybreak, EndpointRow, ModelInfo};
+use crate::{
+    AssistantMessage, Daybreak, EndpointRow, ModelInfo, UsageInfo, UsageSnapshot, UsageSource,
+};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -45,6 +47,12 @@ enum Incoming {
     Partial { id: u64, message: Value },
     Done { id: u64, message: Value },
     Endpoints { id: u64, rows: Vec<EndpointRow> },
+    Usage {
+        id: u64,
+        model: String,
+        source: Option<UsageSource>,
+        usage: Option<UsageSnapshot>,
+    },
     Failed { id: u64, error: String },
 }
 
@@ -53,6 +61,7 @@ struct Pending {
     exited: bool,
     streams: HashMap<u64, mpsc::UnboundedSender<StreamEvent>>,
     endpoints: HashMap<u64, oneshot::Sender<Result<Vec<EndpointRow>, String>>>,
+    usage: HashMap<u64, oneshot::Sender<Result<Option<UsageInfo>, String>>>,
 }
 
 #[derive(Clone)]
@@ -189,6 +198,28 @@ impl Bridge {
         rx.await
             .map_err(|_| "pi bridge exited; see the server log".to_string())?
     }
+
+    pub async fn usage(&self, model: &str) -> Result<Option<UsageInfo>, String> {
+        let process = self.process().await?;
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = process.pending.lock().unwrap();
+            if pending.exited {
+                return Err("pi bridge exited; see the server log".to_string());
+            }
+            pending.usage.insert(id, tx);
+        }
+
+        let line = json!({"type": "usage", "id": id, "model": model}).to_string();
+        if process.input.send(line).is_err() {
+            process.pending.lock().unwrap().usage.remove(&id);
+            return Err("pi bridge exited; see the server log".to_string());
+        }
+
+        rx.await
+            .map_err(|_| "pi bridge exited; see the server log".to_string())?
+    }
 }
 
 async fn spawn(program: &PathBuf) -> Result<(Process, Vec<ModelInfo>), String> {
@@ -285,7 +316,32 @@ async fn read_loop(
                 }
                 continue;
             }
+            Ok(Incoming::Usage {
+                id,
+                model,
+                source,
+                usage,
+            }) => {
+                let sender = pending.lock().unwrap().usage.remove(&id);
+                if let Some(sender) = sender {
+                    let info = match (source, usage) {
+                        (Some(source), Some(usage)) => Some(UsageInfo {
+                            model,
+                            source,
+                            usage,
+                        }),
+                        _ => None,
+                    };
+                    let _ = sender.send(Ok(info));
+                }
+                continue;
+            }
             Ok(Incoming::Failed { id, error }) => {
+                let usage = pending.lock().unwrap().usage.remove(&id);
+                if let Some(sender) = usage {
+                    let _ = sender.send(Err(error));
+                    continue;
+                }
                 let endpoints = pending.lock().unwrap().endpoints.remove(&id);
                 match endpoints {
                     Some(sender) => {
@@ -324,18 +380,22 @@ async fn read_loop(
     };
     eprintln!("{reason}");
 
-    let (streams, endpoints) = {
+    let (streams, endpoints, usage) = {
         let mut pending = pending.lock().unwrap();
         pending.exited = true;
         (
             std::mem::take(&mut pending.streams),
             std::mem::take(&mut pending.endpoints),
+            std::mem::take(&mut pending.usage),
         )
     };
     for (_, sender) in streams {
         let _ = sender.send(StreamEvent::Failed(reason.clone()));
     }
     for (_, sender) in endpoints {
+        let _ = sender.send(Err(reason.clone()));
+    }
+    for (_, sender) in usage {
         let _ = sender.send(Err(reason.clone()));
     }
 }

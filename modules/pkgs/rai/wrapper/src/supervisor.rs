@@ -229,6 +229,7 @@ pub fn run() -> Result<(), String> {
     let pi_bridge =
         env::var("SPRRW_RAI_PI_BRIDGE").map_err(|_| "SPRRW_RAI_PI_BRIDGE is not set")?;
     let pins = workspace::pins_file()?;
+    let usage = workspace::usage_file()?;
     let bx = match workspace.profile.web_search() {
         true => Some(env::var("SPRRW_RAI_BX").map_err(|_| "SPRRW_RAI_BX is not set")?),
         false => None,
@@ -276,6 +277,12 @@ pub fn run() -> Result<(), String> {
     .args(volume(
         pins.display(),
         "/rai/pins.json",
+        VolAccess::Rw,
+        VolType::File,
+    ))
+    .args(volume(
+        usage.display(),
+        "/rai/usage.json",
         VolAccess::Rw,
         VolType::File,
     ))

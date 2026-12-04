@@ -1,6 +1,6 @@
 pub use rai_ai::{
     DEFAULT_THINKING, Daybreak, EndpointRow, INHERIT, ModelInfo, OPENROUTER, Pin, ROUTING_API,
-    SubagentModel, routable,
+    SubagentModel, UsageCredits, UsageInfo, UsageSnapshot, UsageSource, UsageWindow, routable,
 };
 use rai_tree::{Generation, Node, NodeId, NodeSummary, SandboxMode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -59,6 +59,7 @@ pub enum Request {
     },
     Dequeue { generation: String },
     Endpoints { model: String },
+    Usage { model: String },
     Pin { model: String, pin: Pin },
     RefreshPin { model: String },
     Complete { sandbox: String, prefix: String },
@@ -145,6 +146,7 @@ pub enum Response {
     Sandboxes(Vec<SandboxInfo>),
     Submitted(Submitted),
     Endpoints(EndpointList),
+    Usage(Option<UsageInfo>),
     PinCost(Option<CostChange>),
     Completions(Vec<Completion>),
     Dequeued(Vec<Queued>),

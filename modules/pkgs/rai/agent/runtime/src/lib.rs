@@ -17,7 +17,7 @@ use rai_agent::{
     Agent, Outcome, RunContext, SANDBOX_GONE, ToolEnd, Tools, TurnStore, bash, task::Spawner,
 };
 use goal::{Goals, Next};
-use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, SubagentModel, routable};
+use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, SubagentModel, UsageInfo, routable};
 use rai_protocol::{Completion, CostChange, Event, QueueKind, Queued, SandboxInfo, Submitted};
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -196,6 +196,10 @@ impl Runtime {
 
     pub async fn endpoints(&self, model: &str) -> Result<Vec<EndpointRow>, String> {
         self.inner.bridge.endpoints(model).await
+    }
+
+    pub async fn usage(&self, model: &str) -> Option<UsageInfo> {
+        self.inner.bridge.usage(model).await.ok().flatten()
     }
 
     pub fn pin(&self, model: String, pin: Pin) -> Result<(), String> {

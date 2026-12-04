@@ -111,6 +111,7 @@ pub async fn run(
     let mut bar: Option<bool> = None;
 
     loop {
+        app.tick();
         if let Err(e) = draw(&mut screen, &mut app) {
             exit_error = Some(format!("Failed to draw: {e}"));
             break;

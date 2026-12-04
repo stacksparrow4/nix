@@ -1,3 +1,4 @@
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -6,7 +7,17 @@ const write = process.stdout.write.bind(process.stdout);
 for (const level of ["log", "info", "warn", "debug"]) console[level] = console.error;
 
 const OPENROUTER_API = "https://openrouter.ai/api/v1";
+const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const OPENAI_JWT_CLAIM = "https://api.openai.com/auth";
+const OPENROUTER_CREDITS_URL = "https://openrouter.ai/api/v1/credits";
+const USAGE_FILE = process.env.RAI_USAGE_FILE ?? "/rai/usage.json";
 const HTTP_TIMEOUT_MS = 20_000;
+const USAGE_MIN_REFRESH_MS = 20_000;
+const USAGE_CACHE_FRESH_MS = 90_000;
+const USAGE_FETCH_TIMEOUT_MS = 8_000;
+const USAGE_BACKOFF_BASE_MS = 60_000;
+const USAGE_BACKOFF_MAX_MS = 15 * 60_000;
 const PERCENTILE = /^p\d+$/;
 
 const price = (value) => {
@@ -176,6 +187,240 @@ async function listEndpoints({ id, model: key }) {
 	}
 }
 
+function usageSourceFor(model) {
+	if (!model) return undefined;
+	const id = String(model.id ?? "").toLowerCase();
+	const provider = String(model.provider ?? "").toLowerCase();
+	if (provider === "anthropic") return "anthropic";
+	if (provider === "openai-codex" || provider === "openai") return "openai";
+	if (provider === "openrouter") return "openrouter";
+	if (id.includes("claude")) return "anthropic";
+	return undefined;
+}
+
+function jwtAccountId(token) {
+	try {
+		const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+		const id = payload?.[OPENAI_JWT_CLAIM]?.chatgpt_account_id;
+		return typeof id === "string" && id.length > 0 ? id : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function readUsageStore() {
+	try {
+		const parsed = JSON.parse(readFileSync(USAGE_FILE, "utf8"));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+
+function saveUsage(source, data, fetchedAt) {
+	try {
+		const store = readUsageStore();
+		store[source] = { data, fetchedAt };
+		writeFileSync(USAGE_FILE, `${JSON.stringify(store, null, 2)}\n`);
+	} catch {
+		return;
+	}
+}
+
+const usageState = new Map();
+
+function usageStateFor(source) {
+	let state = usageState.get(source);
+	if (!state) {
+		const cached = readUsageStore()[source];
+		state = {
+			data: cached?.data,
+			fetchedAt: typeof cached?.fetchedAt === "number" ? cached.fetchedAt : 0,
+			inFlight: undefined,
+			backoffUntil: 0,
+			backoffMs: USAGE_BACKOFF_BASE_MS,
+		};
+		usageState.set(source, state);
+	}
+	return state;
+}
+
+function adoptUsageCache(source) {
+	const state = usageStateFor(source);
+	const cached = readUsageStore()[source];
+	if (cached && typeof cached.fetchedAt === "number" && cached.fetchedAt > state.fetchedAt) {
+		state.data = cached.data;
+		state.fetchedAt = cached.fetchedAt;
+	}
+	return state.fetchedAt > 0 && Date.now() - state.fetchedAt < USAGE_CACHE_FRESH_MS;
+}
+
+async function usageAuth(providerId) {
+	try {
+		const auth = await runtime.getAuth(providerId);
+		if (auth?.source !== "OAuth") return undefined;
+		const key = auth.auth?.apiKey;
+		return typeof key === "string" && key.length > 0 ? key : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function openRouterKey() {
+	try {
+		const auth = await runtime.getAuth("openrouter");
+		const key = auth?.auth?.apiKey;
+		return typeof key === "string" && key.length > 0 ? key : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function usageJson(url, headers) {
+	try {
+		const response = await fetch(url, {
+			headers,
+			signal: AbortSignal.timeout(USAGE_FETCH_TIMEOUT_MS),
+		});
+		if (!response.ok) {
+			if (response.status === 429) {
+				const retryAfter = Number(response.headers.get("retry-after"));
+				const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
+				return { kind: "rate_limited", retryAfterMs };
+			}
+			return { kind: "skip" };
+		}
+		return { kind: "ok", body: await response.json() };
+	} catch {
+		return { kind: "skip" };
+	}
+}
+
+function anthropicWindow(window) {
+	if (!window || typeof window.utilization !== "number") return undefined;
+	const resetsAt = window.resets_at ? new Date(window.resets_at).getTime() : NaN;
+	return {
+		percent: window.utilization,
+		resets_at: Number.isFinite(resetsAt) ? resetsAt : undefined,
+	};
+}
+
+function openaiWindow(window) {
+	if (!window || typeof window.used_percent !== "number") return undefined;
+	const resetsAt = typeof window.reset_at === "number" && window.reset_at > 0 ? window.reset_at * 1000 : undefined;
+	return { percent: window.used_percent, resets_at: resetsAt };
+}
+
+async function fetchUsage(source) {
+	if (source === "anthropic") {
+		const token = await usageAuth("anthropic");
+		if (!token) return { kind: "skip" };
+		const result = await usageJson(ANTHROPIC_USAGE_URL, {
+			Authorization: `Bearer ${token}`,
+			"anthropic-beta": "oauth-2025-04-20",
+			"Content-Type": "application/json",
+		});
+		if (result.kind !== "ok") return result;
+		return {
+			kind: "ok",
+			data: {
+				primary: anthropicWindow(result.body?.five_hour),
+				secondary: anthropicWindow(result.body?.seven_day),
+			},
+		};
+	}
+	if (source === "openai") {
+		for (const providerId of ["openai-codex", "openai"]) {
+			const token = await usageAuth(providerId);
+			if (!token) continue;
+			const accountId = jwtAccountId(token);
+			if (!accountId) continue;
+			const result = await usageJson(OPENAI_USAGE_URL, {
+				Authorization: `Bearer ${token}`,
+				"ChatGPT-Account-Id": accountId,
+				"User-Agent": "codex-cli",
+			});
+			if (result.kind === "skip") continue;
+			if (result.kind !== "ok") return result;
+			const limit = result.body?.rate_limit;
+			return {
+				kind: "ok",
+				data: {
+					primary: openaiWindow(limit?.primary_window),
+					secondary: openaiWindow(limit?.secondary_window),
+				},
+			};
+		}
+		return { kind: "skip" };
+	}
+	if (source === "openrouter") {
+		const key = await openRouterKey();
+		if (!key) return { kind: "skip" };
+		const result = await usageJson(OPENROUTER_CREDITS_URL, {
+			Authorization: `Bearer ${key}`,
+			"Content-Type": "application/json",
+		});
+		if (result.kind !== "ok") return result;
+		const totalCredits = result.body?.data?.total_credits;
+		const totalUsage = result.body?.data?.total_usage;
+		if (typeof totalCredits !== "number" || typeof totalUsage !== "number") return { kind: "skip" };
+		return {
+			kind: "ok",
+			data: { credits: { total_credits: totalCredits, total_usage: totalUsage } },
+		};
+	}
+	return { kind: "skip" };
+}
+
+async function requestUsage(modelKey) {
+	const source = usageSourceFor(findModel(modelKey));
+	if (!source) return undefined;
+	const state = usageStateFor(source);
+	if (state.inFlight) return state.inFlight;
+	const now = Date.now();
+	if (now < state.backoffUntil) {
+		adoptUsageCache(source);
+		return state.data;
+	}
+	if (adoptUsageCache(source)) return state.data;
+	if (state.fetchedAt > 0 && now - state.fetchedAt < USAGE_MIN_REFRESH_MS) return state.data;
+	state.inFlight = fetchUsage(source)
+		.then((result) => {
+			if (result.kind === "ok") {
+				state.data = result.data;
+				state.fetchedAt = Date.now();
+				state.backoffMs = USAGE_BACKOFF_BASE_MS;
+				saveUsage(source, result.data, state.fetchedAt);
+			} else if (result.kind === "rate_limited") {
+				const wait = Math.max(result.retryAfterMs, state.backoffMs);
+				state.backoffUntil = Date.now() + wait;
+				state.backoffMs = Math.min(state.backoffMs * 2, USAGE_BACKOFF_MAX_MS);
+				adoptUsageCache(source);
+			} else {
+				adoptUsageCache(source);
+			}
+			return state.data;
+		})
+		.catch(() => {
+			adoptUsageCache(source);
+			return state.data;
+		})
+		.finally(() => {
+			state.inFlight = undefined;
+		});
+	return state.inFlight;
+}
+
+async function usage({ id, model: key }) {
+	try {
+		const data = await requestUsage(key);
+		const source = usageSourceFor(findModel(key));
+		send({ type: "usage", id, model: key, source: source ?? null, usage: data ?? null });
+	} catch {
+		send({ type: "usage", id, model: key, source: null, usage: null });
+	}
+}
+
 async function stream({ id, model: key, context, reasoning, sessionId, pin, daybreak }) {
 	const model = findModel(key);
 	if (!model) {
@@ -261,6 +506,9 @@ input.on("line", (line) => {
 			break;
 		case "endpoints":
 			void listEndpoints(msg);
+			break;
+		case "usage":
+			void usage(msg);
 			break;
 		default:
 			console.error(`pi bridge: unknown request type ${msg.type}`);
