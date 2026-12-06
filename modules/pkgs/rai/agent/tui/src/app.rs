@@ -2167,18 +2167,21 @@ impl App {
 
     pub fn goal_label(&self) -> Option<String> {
         let goal = self.goal.as_ref()?;
-        Some(
-            if goal.retrying {
-                "goal (retrying)"
-            } else if goal.handover {
-                "goal (handover)"
-            } else if goal.last_lap {
-                "goal (last lap)"
-            } else {
-                "goal"
-            }
-            .to_string(),
-        )
+        let state = if goal.retrying {
+            Some("retrying".to_string())
+        } else if goal.handover {
+            Some("handover".to_string())
+        } else if goal.last_lap {
+            Some("last lap".to_string())
+        } else {
+            None
+        };
+        let limit = goal.limit.map(|limit| format!("limit: {limit}%"));
+        let parts = [state, limit].into_iter().flatten().collect::<Vec<_>>();
+        Some(match parts.is_empty() {
+            true => "goal".to_string(),
+            false => format!("goal ({})", parts.join(", ")),
+        })
     }
 
     fn toggle_clear(&mut self) {
