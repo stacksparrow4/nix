@@ -332,7 +332,7 @@ impl Node {
                     .bash
                     .iter()
                     .map(|b| ToolSummary {
-                        label: format!("bash {}", one_line(&b.command, 60)),
+                        label: format!("bash {}", one_line(&b.command, ACTIVITY_MAX)),
                         state: match &b.result {
                             Some(r) if r.failed() => ToolState::Error,
                             Some(_) => ToolState::Ok,
@@ -340,14 +340,14 @@ impl Node {
                         },
                     })
                     .collect();
-                (one_line(&u.text, 200), None, None, tools)
+                (one_line(&u.text, ACTIVITY_MAX), None, None, tools)
             }
             Body::Turn(t) => {
                 let text = t.text();
                 let blocks = t.message.blocks();
                 let has_text = !text.trim().is_empty();
                 let label = if has_text {
-                    one_line(&text, 200)
+                    one_line(&text, ACTIVITY_MAX)
                 } else if blocks.iter().any(|b| {
                     matches!(b, Block::Thinking { text, redacted } if *redacted || !text.trim().is_empty())
                 }) {
