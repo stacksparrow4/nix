@@ -22,23 +22,20 @@ const MAX_NODES: usize = 2000;
 const MAX_TOOLS: usize = 4;
 const WINDOW: usize = 5;
 
-#[derive(Clone, PartialEq, Eq)]
-enum GItem {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum GraphSel {
     Root,
     Node(NodeId),
+    Subagents(NodeId),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum GItem {
+    Sel(GraphSel),
     More(usize, bool),
 }
 
-impl GItem {
-    fn of(sel: &Option<NodeId>) -> GItem {
-        match sel {
-            None => GItem::Root,
-            Some(id) => GItem::Node(id.clone()),
-        }
-    }
-}
-
-fn window(list: Vec<NodeId>, focus: &HashSet<NodeId>, newest: bool) -> Vec<GItem> {
+fn window(list: Vec<GraphSel>, focus: &HashSet<GraphSel>, newest: bool) -> Vec<GItem> {
     let n = list.len();
     let fallback = if newest { n.saturating_sub(1) } else { 0 };
     let f = list.iter().position(|c| focus.contains(c)).unwrap_or(fallback);
@@ -48,7 +45,7 @@ fn window(list: Vec<NodeId>, focus: &HashSet<NodeId>, newest: bool) -> Vec<GItem
     if start > 0 {
         out.push(GItem::More(start, true));
     }
-    out.extend(list[start..end].iter().cloned().map(GItem::Node));
+    out.extend(list[start..end].iter().cloned().map(GItem::Sel));
     if end < n {
         out.push(GItem::More(n - end, false));
     }
@@ -58,7 +55,7 @@ fn window(list: Vec<NodeId>, focus: &HashSet<NodeId>, newest: bool) -> Vec<GItem
 #[derive(Clone)]
 pub struct Slot {
     item: GItem,
-    parent: Option<NodeId>,
+    parent: GraphSel,
     depth: usize,
     cx: usize,
 }
@@ -328,6 +325,54 @@ impl App {
         ]
     }
 
+    fn group_body(&mut self, owner: &NodeId) -> Vec<Line<'static>> {
+        let ids = self.graph_subagents(owner).unwrap_or_default();
+        let (mut running, mut done, mut failed) = (0, 0, 0);
+        for id in &ids {
+            let last = self
+                .exchange(id)
+                .and_then(|e| e.chain.last().cloned())
+                .and_then(|l| self.cache.nodes.get(&l).cloned());
+            match last {
+                None => {}
+                Some(l) if l.status.is_running() => running += 1,
+                Some(l) if matches!(l.status, NodeStatus::Error | NodeStatus::Aborted) => failed += 1,
+                Some(l) if l.kind == NodeKind::Turn => done += 1,
+                Some(_) => running += 1,
+            }
+        }
+        let n = ids.len();
+        let mut counts = vec![];
+        for (count, mark, color) in [(running, "●", WARNING), (done, "✓", SUCCESS), (failed, "✗", ERROR)] {
+            if count > 0 {
+                if !counts.is_empty() {
+                    counts.push(Span::raw("  "));
+                }
+                counts.push(Span::styled(format!("{mark} {count}"), fg(color)));
+            }
+        }
+        vec![
+            Line::from(vec![
+                Span::styled("⟲ ", fg(ACCENT)),
+                Span::styled(format!("{n} subagent{}", if n == 1 { "" } else { "s" }), fg(TEXT)),
+            ]),
+            Line::from(counts),
+        ]
+    }
+
+    fn graph_path(&mut self, sel: &GraphSel) -> HashSet<GraphSel> {
+        let mut set = HashSet::from([sel.clone()]);
+        if let GraphSel::Node(id) | GraphSel::Subagents(id) = sel {
+            set.extend(self.ancestors(id).unwrap_or_default().into_iter().map(GraphSel::Node));
+        }
+        let mut cur = sel.clone();
+        while let Some(parent) = self.tree_parent(&cur) {
+            set.insert(parent.clone());
+            cur = parent;
+        }
+        set
+    }
+
     fn collapsed_body(&self, s: &NodeSummary, running: bool) -> Vec<Line<'static>> {
         let mark = if running {
             status_span(NodeStatus::Streaming, None, NodeKind::Turn)
@@ -337,27 +382,34 @@ impl App {
         label_rows(mark, &s.label, fg(TEXT), 2)
     }
 
-    fn build(&mut self, focus: &HashSet<NodeId>, markers: &HashSet<NodeId>) -> Vec<GNode> {
+    fn build(&mut self, focus: &HashSet<GraphSel>, markers: &HashSet<NodeId>) -> Vec<GNode> {
         let mut nodes: Vec<GNode> = vec![];
-        let mut stack = vec![(GItem::Root, None::<usize>, 0usize)];
+        let mut stack = vec![(GItem::Sel(GraphSel::Root), None::<usize>, 0usize)];
         while let Some((item, parent, depth)) = stack.pop() {
             if nodes.len() >= MAX_NODES {
                 break;
             }
             let (body, edge, children, spawned) = match &item {
-                GItem::Root => {
+                GItem::Sel(GraphSel::Root) => {
                     let running = !self.gens.is_empty();
-                    let children = self.tree_children(None).map(|c| window(c, focus, true));
+                    let children = self.tree_children(&GraphSel::Root).map(|c| window(c, focus, true));
                     (self.root_body(running), None, children, false)
+                }
+                GItem::Sel(sel @ GraphSel::Subagents(owner)) => {
+                    let children = match focus.contains(sel) {
+                        true => self.tree_children(sel).map(|c| window(c, focus, false)),
+                        false => Some(vec![]),
+                    };
+                    (self.group_body(owner), None, children, true)
                 }
                 GItem::More(n, left) => {
                     let text = if *left { format!("‹ {n} more") } else { format!("{n} more ›") };
                     (vec![Line::from(Span::styled(text, fg(MUTED)))], None, Some(vec![]), false)
                 }
-                GItem::Node(id) => {
+                GItem::Sel(sel @ GraphSel::Node(id)) => {
                     let summary = self.cache.nodes.get(id).cloned();
                     let running = markers.contains(id);
-                    let collapsed = depth == 1 && !focus.contains(id);
+                    let collapsed = depth == 1 && !focus.contains(sel);
                     let marker = running && !summary.as_ref().is_some_and(|s| s.status.is_running());
                     let mut body = match &summary {
                         None => vec![Line::from(Span::styled("…", fg(MUTED)))],
@@ -370,13 +422,15 @@ impl App {
                         body.insert(0, context_cleared());
                     }
                     let edge = match (&summary, parent.map(|p| nodes[p].id.clone())) {
-                        (Some(s), Some(GItem::Node(pid))) => self.edge_label(s, &pid),
+                        (Some(s), Some(GItem::Sel(GraphSel::Node(pid) | GraphSel::Subagents(pid)))) => {
+                            self.edge_label(s, &pid)
+                        }
                         _ => None,
                     };
                     let children = if collapsed {
                         Some(vec![])
                     } else {
-                        self.tree_children(Some(id)).map(|c| window(c, focus, false))
+                        self.tree_children(sel).map(|c| window(c, focus, false))
                     };
                     (body, edge, children, is_spawned)
                 }
@@ -437,21 +491,17 @@ impl App {
         (out, cursor)
     }
 
-    fn graph_canvas(&mut self, sel: &Option<NodeId>, w: usize, h: usize) -> Vec<Line<'static>> {
-        let mut focus: HashSet<NodeId> = HashSet::new();
-        if let Some(f) = sel.clone().or_else(|| self.cursor_tree_item()) {
-            focus.extend(self.ancestors(&f).unwrap_or_default());
-            focus.insert(f);
-        }
-        let sel = &GItem::of(sel);
+    fn graph_canvas(&mut self, sel: &GraphSel, w: usize, h: usize) -> Vec<Line<'static>> {
+        let anchor = match sel {
+            GraphSel::Root => self.cursor_tree_item().map(GraphSel::Node),
+            sel => Some(sel.clone()),
+        };
+        let focus = anchor.map(|a| self.graph_path(&a)).unwrap_or_default();
+        let sel = &GItem::Sel(sel.clone());
 
         let markers = self.active_markers();
-        let path: HashSet<NodeId> = match self.cursor.clone() {
-            Some(c) => {
-                let mut set: HashSet<NodeId> = self.ancestors(&c).unwrap_or_default().into_iter().collect();
-                set.insert(c);
-                set
-            }
+        let path = match self.cursor.clone() {
+            Some(c) => self.graph_path(&GraphSel::Node(c)),
             None => HashSet::new(),
         };
 
@@ -510,13 +560,15 @@ impl App {
         self.graph_layout = nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.id != GItem::Root)
+            .filter(|(_, n)| n.id != GItem::Sel(GraphSel::Root))
             .map(|(i, n)| Slot {
                 item: n.id.clone(),
-                parent: parents[i].and_then(|p| match &nodes[p].id {
-                    GItem::Node(id) => Some(id.clone()),
-                    _ => None,
-                }),
+                parent: parents[i]
+                    .and_then(|p| match &nodes[p].id {
+                        GItem::Sel(s) => Some(s.clone()),
+                        GItem::More(..) => None,
+                    })
+                    .unwrap_or(GraphSel::Root),
                 depth: n.depth,
                 cx: n.cx,
             })
@@ -591,8 +643,8 @@ impl App {
             let style = if is_sel {
                 bold(ACCENT)
             } else if match &n.id {
-                GItem::Root => self.cursor.is_some(),
-                GItem::Node(id) => path.contains(id),
+                GItem::Sel(GraphSel::Root) => self.cursor.is_some(),
+                GItem::Sel(s) => path.contains(s),
                 GItem::More(..) => false,
             } {
                 fg(BORDER_ACCENT)
@@ -632,33 +684,28 @@ impl App {
 
     pub fn graph_child(&mut self) {
         let sel = self.tree_sel.clone();
-        let Some(children) = self.tree_children(sel.as_ref()) else {
+        let Some(children) = self.tree_children(&sel) else {
             return;
         };
-        let path: HashSet<NodeId> = match self.cursor.clone() {
-            Some(c) => self.ancestors(&c).unwrap_or_default().into_iter().collect(),
+        let path = match self.cursor.clone() {
+            Some(c) => self.graph_path(&GraphSel::Node(c)),
             None => HashSet::new(),
         };
         let remembered = self.graph_memory.get(&sel).filter(|m| children.contains(m)).cloned();
-        let on_path = children
-            .iter()
-            .find(|c| path.contains(*c) || self.cursor.as_ref() == Some(*c))
-            .cloned();
-        let below = sel.as_ref().and_then(|s| {
-            let cur = self.slot(s)?;
+        let on_path = children.iter().find(|c| path.contains(*c)).cloned();
+        let below = self.slot(&sel).and_then(|cur| {
             self.graph_layout
                 .iter()
-                .filter(|c| c.parent.as_ref() == Some(s))
+                .filter(|c| c.parent == sel)
                 .filter_map(|c| match &c.item {
-                    GItem::Node(id) if children.contains(id) => Some((id, c.cx)),
+                    GItem::Sel(s) if children.contains(s) => Some((s, c.cx)),
                     _ => None,
                 })
                 .min_by_key(|(_, cx)| cx.abs_diff(cur.cx))
-                .map(|(id, _)| id.clone())
+                .map(|(s, _)| s.clone())
         });
-        let fallback = if sel.is_none() { children.last() } else { children.first() }.cloned();
-        let next = remembered.or(on_path).or(below).or(fallback);
-        if next.is_some() {
+        let fallback = if sel == GraphSel::Root { children.last() } else { children.first() }.cloned();
+        if let Some(next) = remembered.or(on_path).or(below).or(fallback) {
             self.tree_sel = next;
         }
     }
@@ -671,7 +718,7 @@ impl App {
         }
         loop {
             let sel = self.tree_sel.clone();
-            let Some(children) = self.tree_children(sel.as_ref()) else {
+            let Some(children) = self.tree_children(&sel) else {
                 return;
             };
             self.graph_child();
@@ -682,25 +729,26 @@ impl App {
         }
     }
 
-    fn slot(&self, id: &NodeId) -> Option<Slot> {
+    fn slot(&self, sel: &GraphSel) -> Option<Slot> {
         self.graph_layout
             .iter()
-            .find(|s| matches!(&s.item, GItem::Node(n) if n == id))
+            .find(|s| matches!(&s.item, GItem::Sel(x) if x == sel))
             .cloned()
     }
 
     pub fn move_spatial(&mut self, delta: isize) {
-        let Some(sel) = self.tree_sel.clone() else {
+        let sel = self.tree_sel.clone();
+        if sel == GraphSel::Root {
             return;
-        };
+        }
         let Some(cur) = self.slot(&sel) else {
             self.move_sibling(delta);
             return;
         };
         let mut lineage = HashSet::new();
-        let mut up = cur.parent.clone();
+        let mut up = Some(cur.parent.clone());
         while let Some(p) = up {
-            up = self.slot(&p).and_then(|s| s.parent);
+            up = self.slot(&p).map(|s| s.parent);
             lineage.insert(p);
         }
         let target = (1..=cur.depth).rev().find_map(|d| {
@@ -708,7 +756,7 @@ impl App {
                 .iter()
                 .filter(|s| s.depth == d)
                 .filter(|s| if delta > 0 { s.cx > cur.cx } else { s.cx < cur.cx })
-                .filter(|s| !matches!(&s.item, GItem::Node(id) if lineage.contains(id)))
+                .filter(|s| !matches!(&s.item, GItem::Sel(x) if lineage.contains(x)))
                 .min_by_key(|s| s.cx.abs_diff(cur.cx))
                 .cloned()
         });
@@ -716,20 +764,19 @@ impl App {
             return;
         };
         match &target.item {
-            GItem::Node(id) => self.tree_sel = Some(id.clone()),
+            GItem::Sel(s) => self.tree_sel = s.clone(),
             GItem::More(_, left) => self.reveal(&target, *left),
-            GItem::Root => {}
         }
     }
 
     fn reveal(&mut self, more: &Slot, left: bool) {
-        let mut visible: Vec<(NodeId, usize)> = self
+        let mut visible: Vec<(GraphSel, usize)> = self
             .graph_layout
             .iter()
             .filter(|s| s.depth == more.depth && s.parent == more.parent)
             .filter_map(|s| match &s.item {
-                GItem::Node(id) => Some((id.clone(), s.cx)),
-                _ => None,
+                GItem::Sel(x) => Some((x.clone(), s.cx)),
+                GItem::More(..) => None,
             })
             .collect();
         visible.sort_by_key(|(_, cx)| *cx);
@@ -737,15 +784,15 @@ impl App {
         let Some((edge, _)) = edge.cloned() else {
             return;
         };
-        let Some(children) = self.tree_children(more.parent.as_ref()) else {
+        let Some(children) = self.tree_children(&more.parent) else {
             return;
         };
         let Some(pos) = children.iter().position(|c| *c == edge) else {
             return;
         };
         let next = if left { pos.checked_sub(1) } else { Some(pos + 1) };
-        if let Some(id) = next.and_then(|i| children.get(i)) {
-            self.tree_sel = Some(id.clone());
+        if let Some(next) = next.and_then(|i| children.get(i)) {
+            self.tree_sel = next.clone();
         }
     }
 }

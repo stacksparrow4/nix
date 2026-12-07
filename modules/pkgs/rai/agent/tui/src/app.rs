@@ -23,6 +23,7 @@ use crate::{
     conversation::{Conversation, TaskKey, TaskProgress, Tasks, fork_context_len, running_tool},
     editor::Editor,
     editor::ViMode,
+    graph::GraphSel,
     keymap::{Action, Keymap, Mode, Out},
 };
 
@@ -219,12 +220,12 @@ pub struct App {
     pub editor: Editor,
     command_sel: Option<(String, usize)>,
     path_menu: Option<PathMenu>,
-    pub tree_sel: Option<NodeId>,
+    pub tree_sel: GraphSel,
     pub graph_descend: bool,
     pub graph_off: (isize, isize),
     pub graph_msg: Option<(String, bool)>,
     pub graph_layout: Vec<crate::graph::Slot>,
-    pub graph_memory: HashMap<Option<NodeId>, NodeId>,
+    pub graph_memory: HashMap<GraphSel, GraphSel>,
     pub tool_started: HashMap<String, Instant>,
     tps_track: Option<TpsTrack>,
     pub tps: Option<String>,
@@ -299,7 +300,7 @@ impl App {
             editor: Editor::default(),
             command_sel: None,
             path_menu: None,
-            tree_sel: None,
+            tree_sel: GraphSel::Root,
             graph_descend: false,
             graph_off: (0, 0),
             graph_msg: None,
@@ -635,41 +636,82 @@ impl App {
         }
     }
 
-    pub fn tree_parent(&mut self, id: &NodeId) -> Option<Option<NodeId>> {
+    fn spawned_root(&self, id: &NodeId) -> bool {
+        self.cache
+            .nodes
+            .get(id)
+            .is_some_and(|s| s.parent_id.is_none() && s.spawned_by.is_some())
+    }
+
+    pub fn tree_parent(&mut self, sel: &GraphSel) -> Option<GraphSel> {
+        let id = match sel {
+            GraphSel::Root => return None,
+            GraphSel::Subagents(owner) => return Some(GraphSel::Node(owner.clone())),
+            GraphSel::Node(id) => id,
+        };
         let Some(s) = self.cache.nodes.get(id) else {
             self.ancestors(id);
             return None;
         };
+        let spawned = s.parent_id.is_none() && s.spawned_by.is_some();
         let Some(parent) = s
             .parent_id
             .clone()
             .or_else(|| s.spawned_by.as_ref().map(|spawn| spawn.turn_id.clone()))
         else {
-            return Some(None);
+            return Some(GraphSel::Root);
         };
-        if self.detailed {
-            return Some(Some(parent));
-        }
-        match self.cache.nodes.get(&parent) {
-            Some(p) => Some(Some(p.exchange_root_id.clone())),
-            None => {
-                self.ancestors(id);
-                None
+        let owner = match self.detailed {
+            true => parent,
+            false => match self.cache.nodes.get(&parent) {
+                Some(p) => p.exchange_root_id.clone(),
+                None => {
+                    self.ancestors(id);
+                    return None;
+                }
+            },
+        };
+        Some(match spawned {
+            true => GraphSel::Subagents(owner),
+            false => GraphSel::Node(owner),
+        })
+    }
+
+    fn graph_kids(&mut self, id: &NodeId) -> Option<(Vec<NodeId>, Vec<NodeId>)> {
+        let kids = match self.detailed {
+            true => self.children_of(Some(id))?,
+            false => self.exchange(id)?.forks,
+        };
+        Some(kids.into_iter().partition(|c| !self.spawned_root(c)))
+    }
+
+    pub fn graph_subagents(&mut self, owner: &NodeId) -> Option<Vec<NodeId>> {
+        self.graph_kids(owner).map(|(_, subagents)| subagents)
+    }
+
+    pub fn tree_children(&mut self, sel: &GraphSel) -> Option<Vec<GraphSel>> {
+        match sel {
+            GraphSel::Root => Some(self.children_of(None)?.into_iter().map(GraphSel::Node).collect()),
+            GraphSel::Node(id) => {
+                let (forks, subagents) = self.graph_kids(id)?;
+                let mut out: Vec<GraphSel> = forks.into_iter().map(GraphSel::Node).collect();
+                if !subagents.is_empty() {
+                    out.push(GraphSel::Subagents(id.clone()));
+                }
+                Some(out)
             }
+            GraphSel::Subagents(owner) => Some(
+                self.graph_subagents(owner)?
+                    .into_iter()
+                    .map(GraphSel::Node)
+                    .collect(),
+            ),
         }
     }
 
-    pub fn tree_children(&mut self, item: Option<&NodeId>) -> Option<Vec<NodeId>> {
-        match item {
-            None => self.children_of(None),
-            Some(id) if self.detailed => self.children_of(Some(id)),
-            Some(id) => self.exchange(id).map(|e| e.forks),
-        }
-    }
-
-    fn tree_siblings(&mut self, id: &NodeId) -> Option<Vec<NodeId>> {
-        let parent = self.tree_parent(id)?;
-        self.tree_children(parent.as_ref())
+    fn tree_siblings(&mut self, sel: &GraphSel) -> Option<Vec<GraphSel>> {
+        let parent = self.tree_parent(sel)?;
+        self.tree_children(&parent)
     }
 
     pub fn active_markers(&mut self) -> HashSet<NodeId> {
@@ -1176,7 +1218,7 @@ impl App {
         self.graph_descend = false;
         if mode == Mode::Graph && self.mode != Mode::Search {
             self.detailed = false;
-            self.tree_sel = self.cursor_tree_item();
+            self.tree_sel = self.cursor_tree_item().map_or(GraphSel::Root, GraphSel::Node);
             self.graph_off = (0, 0);
             self.graph_msg = None;
             self.graph_layout.clear();
@@ -1561,12 +1603,16 @@ impl App {
             }
             Action::ToggleDetail => {
                 self.detailed = !self.detailed;
-                if !self.detailed
-                    && let Some(sel) = &self.tree_sel
-                    && let Some(s) = self.cache.nodes.get(sel)
-                {
-                    self.tree_sel = Some(s.exchange_root_id.clone());
-                }
+                let root = |id: NodeId| match self.cache.nodes.get(&id) {
+                    Some(s) => s.exchange_root_id.clone(),
+                    None => id,
+                };
+                self.tree_sel = match self.tree_sel.clone() {
+                    GraphSel::Subagents(id) if self.detailed => GraphSel::Node(id),
+                    GraphSel::Subagents(id) => GraphSel::Subagents(root(id)),
+                    GraphSel::Node(id) if !self.detailed => GraphSel::Node(root(id)),
+                    sel => sel,
+                };
                 self.graph_off = (0, 0);
                 self.graph_msg = None;
             }
@@ -1593,15 +1639,14 @@ impl App {
                 }
             }
             Action::GraphParent => {
-                if let Some(sel) = self.tree_sel.clone()
-                    && let Some(parent) = self.tree_parent(&sel)
-                {
+                let sel = self.tree_sel.clone();
+                if let Some(parent) = self.tree_parent(&sel) {
                     self.graph_memory.insert(parent.clone(), sel);
                     self.tree_sel = parent;
                 }
             }
             Action::GraphChild => self.graph_child(),
-            Action::GraphTop => self.tree_sel = None,
+            Action::GraphTop => self.tree_sel = GraphSel::Root,
             Action::GraphBottom => {
                 self.graph_descend = true;
                 self.graph_bottom();
@@ -1670,7 +1715,7 @@ impl App {
             hit.exchange_root_id.clone()
         };
         let msg = format!("Match {}/{}: {}", self.hit_idx + 1, self.hits.len(), hit.label);
-        self.tree_sel = Some(target);
+        self.tree_sel = GraphSel::Node(target);
         self.info(msg);
     }
 
@@ -1689,7 +1734,10 @@ impl App {
             return;
         }
         let n = targets.len();
-        let idx = match targets.iter().position(|(t, _)| self.tree_sel.as_ref() == Some(t)) {
+        let idx = match targets
+            .iter()
+            .position(|(t, _)| matches!(&self.tree_sel, GraphSel::Node(id) if id == t))
+        {
             Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
             None if delta < 0 => n - 1,
             None => 0,
@@ -1701,14 +1749,12 @@ impl App {
             .get(&root)
             .map(|s| s.label.lines().next().unwrap_or("").to_string())
             .unwrap_or_else(|| "…".to_string());
-        self.tree_sel = Some(target);
+        self.tree_sel = GraphSel::Node(target);
         self.info(format!("Generation {}/{n}: {label}", idx + 1));
     }
 
     pub fn move_sibling(&mut self, delta: isize) {
-        let Some(sel) = self.tree_sel.clone() else {
-            return;
-        };
+        let sel = self.tree_sel.clone();
         let Some(siblings) = self.tree_siblings(&sel) else {
             return;
         };
@@ -1717,16 +1763,23 @@ impl App {
         };
         let next = pos as isize + delta;
         if next >= 0
-            && let Some(id) = siblings.get(next as usize)
+            && let Some(sibling) = siblings.get(next as usize)
         {
-            self.tree_sel = Some(id.clone());
+            self.tree_sel = sibling.clone();
         }
     }
 
     fn tree_enter(&mut self) {
-        let Some(sel) = self.tree_sel.clone() else {
-            self.new_conversation();
-            return;
+        let sel = match self.tree_sel.clone() {
+            GraphSel::Root => {
+                self.new_conversation();
+                return;
+            }
+            GraphSel::Subagents(_) => {
+                self.graph_child();
+                return;
+            }
+            GraphSel::Node(id) => id,
         };
         let summary = self.cache.nodes.get(&sel).cloned();
         let subagent = summary.as_ref().is_some_and(|s| {
