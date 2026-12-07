@@ -1544,13 +1544,6 @@ impl App {
         }
         match action {
             Action::Abort => self.abort(),
-            Action::Exit => {
-                if self.editor.is_empty() {
-                    self.quit = true;
-                } else {
-                    self.unbound(ev);
-                }
-            }
             Action::CycleSandbox => self.cycle_sandbox(),
             Action::CycleThinking => self.cycle_thinking(),
             Action::ToggleTools => {

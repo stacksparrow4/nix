@@ -16,7 +16,6 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Abort,
-    Exit,
     ToggleTools,
     ToggleThinking,
     ToggleDetail,
@@ -90,7 +89,6 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (&[Commands], "<CR>", RunCommand),
     (&[Insert], "<Tab>", CompletePath),
     (ALL, "<C-c>", Abort),
-    (PROMPT, "<C-d>", Exit),
     (PROMPT, "<C-o>", ToggleTools),
     (PROMPT, "<C-t>", ToggleThinking),
     (PROMPT, "<C-x>", YankMessage),
