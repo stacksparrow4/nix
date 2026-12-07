@@ -31,7 +31,7 @@ pub struct Args {
     cwd: bool,
 
     /// Share CWD, starting in the read-only sandbox
-    #[arg(long)]
+    #[arg(short, long)]
     ro_cwd: bool,
 
     /// Share CWD, starting in the read-write sandbox with a writable .git

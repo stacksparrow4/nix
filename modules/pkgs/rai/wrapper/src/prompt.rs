@@ -85,12 +85,12 @@ fn notes_guideline() -> String {
     format!(
         "Persistent notes are stored in the directory /notes. Search notes before \
         starting a task, do not begin any tasks until you have established the current state of \
-        the notes. Maintain up to date notes, this means adding, editing, deleting \
-        and refactoring/reorganising notes to ensure they are neat. To avoid flooding \
+        the notes. Maintain up to date notes at all times. To avoid flooding \
         agent context, notes have limits: files ≤{NOTE_MAX_BYTES} bytes, names \
-        ≤{NAME_MAX_BYTES} bytes, ≤{DIR_MAX_ENTRIES} entries per directory. If you run out of \
-        files use subdirectories to organise your notes. Do not immediately read all notes, \
-        keep your context clear by reading only notes related to your current work."
+        ≤{NAME_MAX_BYTES} bytes, ≤{DIR_MAX_ENTRIES} entries per directory. Use subdirectories \
+        to organise your notes logically and do not be afraid to refactor the structure \
+        of the notes. Do not immediately read all notes, keep your context clear by reading \
+        only notes related to your current work."
     )
 }
 
