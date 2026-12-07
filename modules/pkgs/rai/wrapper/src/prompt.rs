@@ -84,7 +84,8 @@ fn project_context(contents: &str) -> String {
 fn notes_guideline() -> String {
     format!(
         "Persistent notes are stored in the directory /notes. Search notes before \
-        starting a task. Maintain up to date notes, this means adding, editing, deleting \
+        starting a task, do not begin any tasks until you have established the current state of \
+        the notes. Maintain up to date notes, this means adding, editing, deleting \
         and refactoring/reorganising notes to ensure they are neat. To avoid flooding \
         agent context, notes have limits: files ≤{NOTE_MAX_BYTES} bytes, names \
         ≤{NAME_MAX_BYTES} bytes, ≤{DIR_MAX_ENTRIES} entries per directory. Do not \
