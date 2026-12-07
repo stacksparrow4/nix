@@ -1653,6 +1653,8 @@ impl App {
             }
             Action::GraphNext => self.move_spatial(1),
             Action::GraphPrev => self.move_spatial(-1),
+            Action::GraphFirst => self.move_sibling_edge(false),
+            Action::GraphLast => self.move_sibling_edge(true),
             Action::GraphEnter => self.tree_enter(),
             Action::GraphGenNext => self.cycle_generation(1),
             Action::GraphGenPrev => self.cycle_generation(-1),
@@ -1766,6 +1768,17 @@ impl App {
             && let Some(sibling) = siblings.get(next as usize)
         {
             self.tree_sel = sibling.clone();
+        }
+    }
+
+    pub fn move_sibling_edge(&mut self, last: bool) {
+        let sel = self.tree_sel.clone();
+        let Some(siblings) = self.tree_siblings(&sel) else {
+            return;
+        };
+        let edge = if last { siblings.last() } else { siblings.first() };
+        if let Some(edge) = edge {
+            self.tree_sel = edge.clone();
         }
     }
 
