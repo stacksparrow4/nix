@@ -1,13 +1,15 @@
 {
   self,
   inputs,
+  moduleWithSystem,
   ...
 }:
 
 {
   flake.nixosConfigurations.perch = inputs.nixpkgs.lib.nixosSystem {
     modules = [
-      (
+      (moduleWithSystem (
+        { self', ... }:
         {
           pkgsUnstable,
           lib,
@@ -75,6 +77,10 @@
 
                 file.".config/sway/conf.d/perch".source =
                   config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/${config.sprrw.nixosRepoPath}/modules/hosts/perch/sway.config";
+
+                packages = with self'.packages; [
+                  rai
+                ];
               };
             };
 
@@ -115,7 +121,7 @@
 
           system.stateVersion = "26.11";
         }
-      )
+      ))
     ];
   };
 }
