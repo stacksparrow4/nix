@@ -45,6 +45,7 @@
                 gui
                 pi
                 sprrw-pi
+                rai
                 ssh
               ];
 
@@ -77,10 +78,6 @@
 
                 file.".config/sway/conf.d/perch".source =
                   config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/${config.sprrw.nixosRepoPath}/modules/hosts/perch/sway.config";
-
-                packages = with self'.packages; [
-                  rai
-                ];
               };
             };
 

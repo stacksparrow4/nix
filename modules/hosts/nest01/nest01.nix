@@ -45,6 +45,7 @@
                 gui
                 pi
                 sprrw-pi
+                rai
                 sops
                 ssh
               ];
@@ -61,7 +62,6 @@
                     ]
                     ++ (with self'.packages; [
                       noita-ew
-                      rai
                       llama-server
                     ]);
 
