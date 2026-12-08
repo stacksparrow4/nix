@@ -10,6 +10,7 @@
           appId = "com.valvesoftware.Steam.CompatibilityTool.Proton-GE";
           origin = "flathub";
         }
+        # Hat in Time: gamescope -w 2560 -h 1440 -f --force-grab-cursor --expose-wayland -- bash -c 'for a; do [[ $a == */proton ]] && o+=(env "DISPLAY=$DISPLAY"); o+=("$a"); done; exec "${o[@]}"' _ %command%
         {
           appId = "com.valvesoftware.Steam";
           origin = "flathub";
