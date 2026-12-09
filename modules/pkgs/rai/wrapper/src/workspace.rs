@@ -161,6 +161,18 @@ pub fn usage_file() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+const LOG_TAIL_LINES: usize = 10;
+
+pub fn log_tail(path: &Path) -> String {
+    let contents = fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = contents.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return format!("see {}", path.display());
+    }
+    let tail = &lines[lines.len().saturating_sub(LOG_TAIL_LINES)..];
+    format!("last lines of {}:\n{}", path.display(), tail.join("\n"))
+}
+
 fn state_root() -> Result<PathBuf, String> {
     let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),

@@ -15,7 +15,7 @@ use crate::{
     flags::Mode,
     notes::NotesName,
     sandbox, signals,
-    workspace::{Profile, Workspace},
+    workspace::{self, Profile, Workspace},
 };
 
 pub const SUBCOMMAND: &str = "__sandbox";
@@ -87,15 +87,15 @@ pub fn wait_ready(workspace: &Workspace, id: &str, child: &mut Child) -> Result<
             .map_err(|e| format!("Failed to poll the session sandbox: {e}"))?
         {
             return Err(format!(
-                "Session sandbox exited before it was ready ({status}), see {}",
-                log.display()
+                "Session sandbox exited before it was ready ({status}), {}",
+                workspace::log_tail(&log)
             ));
         }
 
         if Instant::now() > deadline {
             return Err(format!(
-                "Timed out waiting for the session sandbox, see {}",
-                log.display()
+                "Timed out waiting for the session sandbox, {}",
+                workspace::log_tail(&log)
             ));
         }
 

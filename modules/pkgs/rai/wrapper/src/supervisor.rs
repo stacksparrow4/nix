@@ -179,8 +179,8 @@ pub fn spawn(
             .map_err(|e| format!("Failed to poll rai server: {e}"))?
         {
             return Err(format!(
-                "rai server exited during startup ({status}), see {}",
-                log_path.display()
+                "rai server exited during startup ({status}), {}",
+                workspace::log_tail(&log_path)
             ));
         }
 
@@ -190,8 +190,8 @@ pub fn spawn(
 
         if Instant::now() > deadline {
             return Err(format!(
-                "Timed out waiting for the rai server, see {}",
-                log_path.display()
+                "Timed out waiting for the rai server, {}",
+                workspace::log_tail(&log_path)
             ));
         }
 

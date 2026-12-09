@@ -1,9 +1,10 @@
 use std::{
-    env, fs,
-    io::Read,
+    env,
+    fs::{self, File},
+    io::{self, Read},
     net::Shutdown,
-    os::unix::net::UnixStream,
-    path::Path,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
     process::Command,
     thread,
     time::Duration,
@@ -83,7 +84,7 @@ fn check_snapshot(workspace: &Workspace, project: &Project) -> Result<(), String
 }
 
 pub fn hold_connection(socket: &Path) -> Option<UnixStream> {
-    let mut stream = UnixStream::connect(socket).ok()?;
+    let mut stream = connect(socket).ok()?;
     stream.set_read_timeout(Some(GREETING_TIMEOUT)).ok()?;
     let mut byte = [0u8; 1];
     match stream.read(&mut byte) {
@@ -92,6 +93,16 @@ pub fn hold_connection(socket: &Path) -> Option<UnixStream> {
     }
     stream.set_read_timeout(None).ok()?;
     Some(stream)
+}
+
+fn connect(socket: &Path) -> io::Result<UnixStream> {
+    let name = socket
+        .file_name()
+        .ok_or_else(|| io::Error::other("socket path has no file name"))?;
+    let dir = File::open(socket.parent().unwrap_or(Path::new(".")))?;
+    let mut path = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+    path.push(name);
+    UnixStream::connect(path)
 }
 
 fn drain(stream: UnixStream) -> UnixStream {
