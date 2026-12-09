@@ -508,6 +508,7 @@ impl App {
                 return;
             }
         };
+        self.editor.take();
         if let Some(program) = next {
             self.last_daybreak = program;
         }
@@ -1474,6 +1475,7 @@ impl App {
             return;
         }
         let key = model.key();
+        self.editor.take();
         self.info(format!("Fetching endpoints for {key}…"));
         self.send(Request::Endpoints { model: key }, Pending::Endpoints);
     }
