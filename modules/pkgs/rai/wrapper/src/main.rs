@@ -65,7 +65,7 @@ pub struct Args {
     )]
     daybreak: Option<daybreak::Daybreak>,
 
-    /// Mount the named notes store at /notes (~/.local/state/rai/notes/<NAME>)
+    /// Mount the named notes store at /notes (~/.rai/notes/<NAME>)
     #[arg(short, long, value_name = "NAME", conflicts_with_all = ["search", "bare"])]
     notes: Option<notes::NotesName>,
 }

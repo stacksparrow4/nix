@@ -174,13 +174,7 @@ pub fn log_tail(path: &Path) -> String {
 }
 
 fn state_root() -> Result<PathBuf, String> {
-    let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => env::home_dir()
-            .ok_or("Could not find home directory")?
-            .join(".local/state"),
-    };
-    Ok(base.join("rai"))
+    crate::config::root()
 }
 
 fn cwd_workspace_name(cwd: &Path) -> String {
