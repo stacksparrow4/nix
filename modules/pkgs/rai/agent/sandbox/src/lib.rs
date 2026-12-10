@@ -9,7 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use base64::prelude::*;
-use rai_tools::{ABORTED, Message, Request, TIMEOUT_PREFIX};
+use rai_tools::{Message, Request};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -25,10 +25,10 @@ pub struct ExecRequest {
     pub timeout: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum ExecStatus {
     Exited(i32),
-    TimedOut(String),
+    TimedOut(f64),
     Aborted,
     Error(String),
     Gone,
@@ -123,11 +123,9 @@ impl UnixSocketSandbox {
                         continue;
                     }
                 };
-                let (id, last) = match &msg {
-                    Message::Stdout { id, .. } | Message::Stderr { id, .. } => (*id, false),
-                    Message::Exit { id, .. } | Message::Error { id, .. } => (*id, true),
-                };
                 let mut calls = reader_calls.lock().unwrap();
+                let id = msg.id();
+                let last = msg.is_final();
                 if let Some(tx) = calls.get(&id) {
                     let _ = tx.send(msg);
                 }
@@ -183,21 +181,15 @@ impl Sandbox for UnixSocketSandbox {
 
             match msg {
                 None => break ExecStatus::Gone,
-                Some(Message::Stdout { data, .. } | Message::Stderr { data, .. }) => {
+                Some(Message::Output { data, .. }) => {
                     if let Ok(bytes) = BASE64_STANDARD.decode(data) {
                         buf.push(&bytes);
                     }
                 }
                 Some(Message::Exit { code, .. }) => break ExecStatus::Exited(code),
-                Some(Message::Error { message, .. }) => {
-                    break if message.starts_with(TIMEOUT_PREFIX) {
-                        ExecStatus::TimedOut(message)
-                    } else if message == ABORTED {
-                        ExecStatus::Aborted
-                    } else {
-                        ExecStatus::Error(message)
-                    };
-                }
+                Some(Message::TimedOut { secs, .. }) => break ExecStatus::TimedOut(secs),
+                Some(Message::Aborted { .. }) => break ExecStatus::Aborted,
+                Some(Message::Error { message, .. }) => break ExecStatus::Error(message),
             }
         };
 
@@ -205,7 +197,7 @@ impl Sandbox for UnixSocketSandbox {
     }
 }
 
-pub const NO_SANDBOX: &str = "This workspace has no sandbox";
+const NO_SANDBOX: &str = "This workspace has no sandbox";
 
 pub struct NullSandbox;
 
@@ -213,22 +205,5 @@ pub struct NullSandbox;
 impl Sandbox for NullSandbox {
     async fn exec(&self, _req: ExecRequest, _cancel: CancellationToken) -> ExecOutput {
         TailBuffer::default().finish(ExecStatus::Error(NO_SANDBOX.to_string()))
-    }
-}
-
-pub struct StubSandbox {
-    pub respond: Box<dyn Fn(&ExecRequest) -> (String, i32) + Send + Sync>,
-}
-
-#[async_trait]
-impl Sandbox for StubSandbox {
-    async fn exec(&self, req: ExecRequest, cancel: CancellationToken) -> ExecOutput {
-        if cancel.is_cancelled() {
-            return TailBuffer::default().finish(ExecStatus::Aborted);
-        }
-        let (out, code) = (self.respond)(&req);
-        let mut buf = TailBuffer::default();
-        buf.push(out.as_bytes());
-        buf.finish(ExecStatus::Exited(code))
     }
 }

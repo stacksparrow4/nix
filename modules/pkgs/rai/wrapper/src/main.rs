@@ -1,27 +1,34 @@
-use clap::{CommandFactory, Parser};
+use std::{env, process::ExitCode};
+
+use anyhow::{Context, Result};
+use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 use crate::{flags::Flags, workspace::Workspace};
 
+mod agent_config;
 mod client;
-mod config;
 mod daybreak;
 mod flags;
-mod lock;
 mod notes;
+mod process;
 mod project_config;
 mod prompt;
 mod sandbox;
 mod session;
 mod signals;
+mod socket;
 mod supervisor;
-mod volumes;
+mod volume;
 mod workspace;
 
 /// rai sandbox wrapper
 #[derive(Parser, Debug)]
-#[command(version, about, long_about = None)]
+#[command(version, about, long_about = None, disable_help_subcommand = true)]
 pub struct Args {
+    #[command(subcommand)]
+    internal: Option<Internal>,
+
     /// Generate shell completions for the given shell
     #[arg(long, value_name = "SHELL")]
     completions: Option<Shell>,
@@ -48,11 +55,11 @@ pub struct Args {
 
     /// Start with this model, as <provider>/<id>
     #[arg(short, long)]
-    model: Option<String>,
+    model: Option<project_config::ModelKey>,
 
     /// Model for subagents, as <provider>/<id>, or "inherit" to use the main model
     #[arg(long, value_name = "MODEL", conflicts_with_all = ["search", "bare"])]
-    subagent_model: Option<String>,
+    subagent_model: Option<project_config::SubagentModel>,
 
     /// Start with Daybreak on for OpenAI models (blue unless --daybreak=red)
     #[arg(
@@ -70,30 +77,45 @@ pub struct Args {
     notes: Option<notes::NotesName>,
 }
 
-fn main() {
-    if let Err(e) = run() {
-        eprintln!("{e}");
-        std::process::exit(1);
+#[derive(Subcommand, Debug)]
+enum Internal {
+    #[command(name = supervisor::SUBCOMMAND, hide = true)]
+    Serve { plan: String },
+    #[command(name = session::SUBCOMMAND, hide = true)]
+    Sandbox { plan: String },
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("{e:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
-fn run() -> Result<(), String> {
-    match std::env::args().nth(1).as_deref() {
-        Some(supervisor::SUBCOMMAND) => return supervisor::run(),
-        Some(session::SUBCOMMAND) => return session::run(),
-        _ => {}
-    }
-
+fn run() -> Result<ExitCode> {
     let args = Args::parse();
+
+    match &args.internal {
+        Some(Internal::Serve { plan }) => return supervisor::run(plan).map(|()| ExitCode::SUCCESS),
+        Some(Internal::Sandbox { plan }) => return session::run(plan).map(|()| ExitCode::SUCCESS),
+        None => {}
+    }
 
     if let Some(shell) = args.completions {
         let mut cmd = Args::command();
         let name = cmd.get_name().to_string();
         clap_complete::generate(shell, &mut cmd, name, &mut std::io::stdout());
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let flags = Flags::from_args(&args)?;
-    let workspace = Workspace::resolve(flags.share_cwd(), flags.profile, flags.notes.clone())?;
+    let workspace = Workspace::resolve(&flags)?;
     client::launch(&workspace, &flags)
+}
+
+pub fn env_var(name: &str) -> Result<String> {
+    env::var(name).with_context(|| format!("{name} is not set"))
 }

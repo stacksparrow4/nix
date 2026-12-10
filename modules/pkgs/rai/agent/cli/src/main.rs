@@ -6,8 +6,8 @@ use std::{
 
 use rai_agent::Tools;
 use rai_ai::{Bridge, Daybreak, SubagentModel};
-use rai_client::Connection;
-use rai_runtime::Runtime;
+use rai_protocol::client::Connection;
+use rai_runtime::{Runtime, RuntimeConfig};
 use rai_tree::SandboxMode;
 use serde::Deserialize;
 
@@ -20,34 +20,47 @@ const SERVER_SOCKET: &str = "/rai/run/server.sock";
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
-#[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "role", rename_all = "snake_case")]
 enum Config {
-    Server {
-        workspace: String,
-        system_prompt: String,
-        subagent_system_prompt: String,
-        pi_bridge: PathBuf,
-        bash: bool,
-        web_search: Option<PathBuf>,
-        subagents: bool,
-        models: Option<Vec<String>>,
-    },
-    Client {
-        socket: PathBuf,
-        session: Option<String>,
-        mode: SandboxMode,
-        model: Option<String>,
-        daybreak: Option<Daybreak>,
-        subagent_model: Option<SubagentModel>,
-        default_goal: Option<String>,
-        goal_limit: Option<f64>,
-    },
+    Server(ServerConfig),
+    Client(ClientConfig),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerConfig {
+    workspace: String,
+    system_prompt: String,
+    subagent_system_prompt: String,
+    pi_bridge: PathBuf,
+    bash: bool,
+    web_search: Option<PathBuf>,
+    subagents: bool,
+    models: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClientConfig {
+    socket: PathBuf,
+    session: Option<String>,
+    mode: SandboxMode,
+    model: Option<String>,
+    daybreak: Option<Daybreak>,
+    subagent_model: Option<SubagentModel>,
+    default_goal: Option<String>,
+    goal_limit: Option<f64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UserConfig {
     default_model: String,
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("Failed to read {path}: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid {path}: {e}"))
 }
 
 fn main() {
@@ -63,76 +76,16 @@ fn main() {
 }
 
 async fn run() -> Result<(), String> {
-    let raw = std::fs::read_to_string(CONFIG_PATH)
-        .map_err(|e| format!("Failed to read {CONFIG_PATH}: {e}"))?;
-    let config: Config =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid {CONFIG_PATH}: {e}"))?;
-
-    match config {
-        Config::Server {
-            workspace,
-            system_prompt,
-            subagent_system_prompt,
-            pi_bridge,
-            bash,
-            web_search,
-            subagents,
-            models,
-        } => {
-            serve(
-                workspace,
-                system_prompt,
-                subagent_system_prompt,
-                Tools {
-                    bash,
-                    web_search,
-                    task: subagents,
-                },
-                pi_bridge,
-                models,
-            )
-            .await
-        }
-        Config::Client {
-            socket,
-            session,
-            mode,
-            model,
-            daybreak,
-            subagent_model,
-            default_goal,
-            goal_limit,
-        } => {
-            let subagent_model = subagent_model.unwrap_or_default();
-            client(
-                &socket,
-                session,
-                mode,
-                model,
-                daybreak,
-                subagent_model,
-                default_goal,
-                goal_limit,
-            )
-            .await
-        }
+    match read_json(CONFIG_PATH)? {
+        Config::Server(config) => serve(config).await,
+        Config::Client(config) => client(config).await,
     }
 }
 
-async fn serve(
-    workspace: String,
-    system_prompt: String,
-    subagent_system_prompt: String,
-    tools: Tools,
-    pi_bridge: PathBuf,
-    allowed: Option<Vec<String>>,
-) -> Result<(), String> {
-    let raw = std::fs::read_to_string(USER_CONFIG_PATH)
-        .map_err(|e| format!("Failed to read {USER_CONFIG_PATH}: {e}"))?;
-    let user: UserConfig =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid rai config.json: {e}"))?;
+async fn serve(config: ServerConfig) -> Result<(), String> {
+    let user: UserConfig = read_json(USER_CONFIG_PATH)?;
 
-    let bridge = Bridge::start(pi_bridge).await?;
+    let bridge = Bridge::start(config.pi_bridge).await?;
     bridge.model(&user.default_model).map_err(|_| {
         format!(
             "defaultModel '{}' is not an available pi model",
@@ -140,6 +93,7 @@ async fn serve(
         )
     })?;
 
+    let allowed = config.models;
     if let Some(allowed) = &allowed
         && let Some(missing) = allowed.iter().find(|m| bridge.model(m).is_err())
     {
@@ -149,21 +103,30 @@ async fn serve(
     }
 
     let default_model = match &allowed {
-        Some(allowed) if !allowed.contains(&user.default_model) => allowed[0].clone(),
+        Some(allowed) if !allowed.contains(&user.default_model) => allowed
+            .first()
+            .cloned()
+            .ok_or("models-list must not be empty")?,
         _ => user.default_model,
     };
 
     let rt = Runtime::start(
-        PathBuf::from(DB_PATH),
-        PathBuf::from(SANDBOX_DIR),
-        workspace,
-        system_prompt,
-        subagent_system_prompt,
-        tools,
+        RuntimeConfig {
+            db_path: PathBuf::from(DB_PATH),
+            sandbox_dir: PathBuf::from(SANDBOX_DIR),
+            pins_path: PathBuf::from(PINS_PATH),
+            workspace: config.workspace,
+            system_prompt: config.system_prompt,
+            subagent_system_prompt: config.subagent_system_prompt,
+            tools: Tools {
+                bash: config.bash,
+                web_search: config.web_search,
+                task: config.subagents,
+            },
+            default_model,
+            allowed,
+        },
         bridge,
-        default_model,
-        allowed,
-        PathBuf::from(PINS_PATH),
     )?;
 
     let socket = Path::new(SERVER_SOCKET);
@@ -178,37 +141,26 @@ async fn serve(
     Ok(())
 }
 
-async fn client(
-    socket: &Path,
-    session: Option<String>,
-    mode: SandboxMode,
-    model: Option<String>,
-    daybreak: Option<Daybreak>,
-    subagent_model: SubagentModel,
-    default_goal: Option<String>,
-    goal_limit: Option<f64>,
-) -> Result<(), String> {
-    let (conn, hello, incoming) = Connection::connect(socket).await?;
-    let model = model.unwrap_or_else(|| hello.default_model.clone());
+async fn client(config: ClientConfig) -> Result<(), String> {
+    let (conn, hello, incoming) = Connection::connect(&config.socket).await?;
+    let model = config.model.unwrap_or_else(|| hello.default_model.clone());
     if !hello.models.iter().any(|m| m.key() == model) {
         return Err(format!("Unknown model '{model}'"));
     }
+    let subagent_model = config.subagent_model.unwrap_or_default();
     if let Some(key) = subagent_model.key()
         && !hello.models.iter().any(|m| m.key() == key)
     {
         return Err(format!("Unknown subagent model '{key}'"));
     }
-    rai_tui::run(
-        conn,
-        hello,
-        incoming,
-        session,
-        mode,
+    let startup = rai_tui::Startup {
+        session: config.session,
+        mode: config.mode,
         model,
-        daybreak,
+        daybreak: config.daybreak,
         subagent_model,
-        default_goal,
-        goal_limit,
-    )
-    .await
+        default_goal: config.default_goal,
+        goal_limit: config.goal_limit,
+    };
+    rai_tui::run(conn, hello, incoming, startup).await
 }

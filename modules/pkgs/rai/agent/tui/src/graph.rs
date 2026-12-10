@@ -1,16 +1,14 @@
 use std::collections::HashSet;
 
-use rai_tree::{ForkKind, one_line, NodeId, NodeKind, NodeStatus, NodeSummary, StopReason, ToolState};
+use rai_protocol::{ForkKind, one_line, NodeId, NodeKind, NodeStatus, NodeSummary, StopReason, ToolState};
 use ratatui::{
-    style::{Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
 };
-use unicode_width::UnicodeWidthChar;
 
 use crate::{
-    app::App,
-    keymap::Mode,
-    text::{truncate, width},
+    app::{App, Screen},
+    text::{char_width, group, plural, truncate, width, wrap_styled},
     theme::*,
 };
 
@@ -52,6 +50,13 @@ fn window(list: Vec<GraphSel>, focus: &HashSet<GraphSel>, newest: bool) -> Vec<G
     out
 }
 
+pub struct GraphFrame {
+    pub lines: Vec<Line<'static>>,
+    pub cursor: Option<(usize, usize)>,
+    pub layout: Vec<Slot>,
+    pub off: (isize, isize),
+}
+
 #[derive(Clone)]
 pub struct Slot {
     item: GItem,
@@ -62,6 +67,7 @@ pub struct Slot {
 
 struct GNode {
     id: GItem,
+    parent: Option<usize>,
     children: Vec<usize>,
     depth: usize,
     body: Vec<Line<'static>>,
@@ -79,12 +85,14 @@ impl GNode {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Cell {
     ch: char,
     style: Style,
     skip: bool,
 }
+
+const BLANK: Cell = Cell { ch: ' ', style: Style::new(), skip: false };
 
 struct Grid {
     w: usize,
@@ -95,38 +103,39 @@ struct Grid {
 }
 
 impl Grid {
-    fn put(&mut self, x: usize, y: usize, ch: char, style: Style) {
-        let gx = x as isize - self.ox;
-        let gy = y as isize - self.oy;
-        if gx < 0 || gy < 0 || gx as usize >= self.w || gy as usize >= self.h {
-            return;
-        }
-        let i = gy as usize * self.w + gx as usize;
-        self.cells[i] = Cell {
-            ch,
-            style,
-            skip: false,
-        };
+    fn new(w: usize, h: usize, (ox, oy): (isize, isize)) -> Grid {
+        Grid { w, h, ox, oy, cells: vec![BLANK; w * h] }
     }
 
-    fn text(&mut self, x: usize, y: usize, spans: &[Span], max: usize) {
+    fn idx(&self, x: usize, y: usize) -> Option<usize> {
+        let gx = x as isize - self.ox;
+        let gy = y as isize - self.oy;
+        (gx >= 0 && gy >= 0 && (gx as usize) < self.w && (gy as usize) < self.h)
+            .then(|| gy as usize * self.w + gx as usize)
+    }
+
+    fn put(&mut self, x: usize, y: usize, ch: char, style: Style) {
+        if let Some(i) = self.idx(x, y) {
+            self.cells[i] = Cell { ch, style, skip: false };
+        }
+    }
+
+    fn text(&mut self, x: usize, y: usize, spans: &[Span], max: usize, patch: Style) {
         let mut col = 0;
         for span in spans {
             for c in span.content.chars() {
-                let cw = c.width().unwrap_or(0);
+                let cw = char_width(c);
                 if cw == 0 {
                     continue;
                 }
                 if col + cw > max {
                     return;
                 }
-                self.put(x + col, y, c, span.style);
-                if cw == 2 {
-                    let gx = (x + col + 1) as isize - self.ox;
-                    let gy = y as isize - self.oy;
-                    if gx >= 0 && gy >= 0 && (gx as usize) < self.w && (gy as usize) < self.h {
-                        self.cells[gy as usize * self.w + gx as usize].skip = true;
-                    }
+                self.put(x + col, y, c, span.style.patch(patch));
+                if cw == 2
+                    && let Some(i) = self.idx(x + col + 1, y)
+                {
+                    self.cells[i].skip = true;
                 }
                 col += cw;
             }
@@ -134,56 +143,51 @@ impl Grid {
     }
 
     fn lines(self) -> Vec<Line<'static>> {
-        (0..self.h)
-            .map(|y| {
-                let mut spans: Vec<Span<'static>> = vec![];
-                let mut text = String::new();
-                let mut style = Style::default();
-                for x in 0..self.w {
-                    let cell = self.cells[y * self.w + x];
-                    if cell.skip {
-                        continue;
-                    }
-                    if cell.style != style && !text.is_empty() {
-                        spans.push(Span::styled(std::mem::take(&mut text), style));
-                    }
-                    style = cell.style;
-                    text.push(if cell.ch == '\0' { ' ' } else { cell.ch });
-                }
-                if !text.is_empty() {
-                    spans.push(Span::styled(text, style));
-                }
-                Line::from(spans)
+        self.cells
+            .chunks(self.w.max(1))
+            .take(self.h)
+            .map(|row| {
+                let cells: Vec<(char, Style)> = row.iter().filter(|c| !c.skip).map(|c| (c.ch, c.style)).collect();
+                group(&cells)
             })
             .collect()
     }
 }
 
+fn mark(glyph: char, color: Color) -> Span<'static> {
+    Span::styled(format!("{glyph} "), fg(color))
+}
+
+fn tool_glyph(state: ToolState) -> (char, Color) {
+    match state {
+        ToolState::Ok => ('✓', SUCCESS),
+        ToolState::Error => ('✗', ERROR),
+        ToolState::Pending => ('●', WARNING),
+    }
+}
+
 fn status_span(status: NodeStatus, stop: Option<StopReason>, kind: NodeKind) -> Span<'static> {
     match status {
-        NodeStatus::Streaming | NodeStatus::RunningTools => Span::styled("● ", fg(WARNING)),
-        NodeStatus::Error => Span::styled("✗ ", fg(ERROR)),
-        NodeStatus::Aborted => Span::styled("◌ ", fg(WARNING)),
-        NodeStatus::Complete if kind == NodeKind::User => Span::styled("› ", fg(ACCENT)),
-        NodeStatus::Complete if stop == Some(StopReason::Length) => Span::styled("… ", fg(WARNING)),
-        NodeStatus::Complete => Span::styled("✓ ", fg(SUCCESS)),
+        NodeStatus::Streaming | NodeStatus::RunningTools => mark('●', WARNING),
+        NodeStatus::Error => mark('✗', ERROR),
+        NodeStatus::Aborted => mark('◌', WARNING),
+        NodeStatus::Complete if kind == NodeKind::User => mark('›', ACCENT),
+        NodeStatus::Complete if stop == Some(StopReason::Length) => mark('…', WARNING),
+        NodeStatus::Complete => mark('✓', SUCCESS),
     }
 }
 
 fn tool_state_span(state: ToolState) -> Span<'static> {
-    match state {
-        ToolState::Ok => Span::styled("✓ ", fg(SUCCESS)),
-        ToolState::Error => Span::styled("✗ ", fg(ERROR)),
-        ToolState::Pending => Span::styled("● ", fg(WARNING)),
-    }
+    let (g, c) = tool_glyph(state);
+    mark(g, c)
 }
 
 fn tool_mark(state: ToolState) -> Span<'static> {
-    match state {
-        ToolState::Ok => Span::styled(" ✓", fg(SUCCESS)),
-        ToolState::Error => Span::styled(" ✗", fg(ERROR)),
-        ToolState::Pending => Span::styled(" …", fg(WARNING)),
-    }
+    let (g, c) = match state {
+        ToolState::Pending => ('…', WARNING),
+        s => tool_glyph(s),
+    };
+    Span::styled(format!(" {g}"), fg(c))
 }
 
 fn spawned(s: &NodeSummary) -> bool {
@@ -199,7 +203,8 @@ fn context_cleared() -> Line<'static> {
 
 fn label_rows(mark: Span<'static>, label: &str, style: Style, rows: usize) -> Vec<Line<'static>> {
     let avail = INNER.saturating_sub(width(&mark.content));
-    let wrapped = crate::text::wrap(label.lines().next().unwrap_or(""), avail);
+    let first = label.lines().next().unwrap_or("").to_string();
+    let wrapped: Vec<String> = wrap_styled(&[Span::raw(first)], avail).iter().map(Line::to_string).collect();
     let mut out = vec![];
     for (i, row) in wrapped.iter().take(rows).enumerate() {
         let last = i + 1 == rows && wrapped.len() > rows;
@@ -218,9 +223,9 @@ fn label_rows(mark: Span<'static>, label: &str, style: Style, rows: usize) -> Ve
 }
 
 impl App {
-    fn compact_body(&mut self, s: &NodeSummary, marker: bool) -> Vec<Line<'static>> {
-        let exchange = self.exchange(&s.id);
-        let running = self.gens.values().any(|g| g.root_user_id == s.id);
+    fn compact_body(&self, s: &NodeSummary, marker: bool) -> Vec<Line<'static>> {
+        let exchange = self.cache.exchange(&s.id);
+        let running = self.server.gens.values().any(|g| g.root_user_id == s.id);
         let last = exchange
             .as_ref()
             .and_then(|e| e.chain.last())
@@ -233,7 +238,7 @@ impl App {
                 status_span(l.status, l.stop_reason, l.kind)
             }
             Some(l) if !l.tools.is_empty() => tool_state_span(l.tools[0].state),
-            _ => Span::styled("· ", fg(DIM)),
+            _ => mark('·', DIM),
         };
         let mut body = label_rows(mark, &s.label, fg(TEXT), 2);
         let mut info = vec![];
@@ -246,10 +251,10 @@ impl App {
                 .map(|n| n.tools.len())
                 .sum();
             if turns > 0 {
-                info.push(format!("{turns} turn{}", if turns == 1 { "" } else { "s" }));
+                info.push(plural(turns, "turn"));
             }
             if tools > 0 {
-                info.push(format!("{tools} tool{}", if tools == 1 { "" } else { "s" }));
+                info.push(plural(tools, "tool"));
             }
         }
         let mut spans = vec![Span::styled(info.join(" · "), fg(MUTED))];
@@ -286,10 +291,10 @@ impl App {
 
     fn edge_label(&self, s: &NodeSummary, parent: &NodeId) -> Option<String> {
         let spawn = s.spawned_by.as_ref().filter(|_| spawned(s));
-        if self.detailed || (spawn.is_none() && s.fork_kind != Some(ForkKind::Interior)) {
+        if self.graph.detailed || (spawn.is_none() && s.fork_kind != Some(ForkKind::Interior)) {
             return None;
         }
-        let pex = self.cache.exchanges.get(parent)?;
+        let pex = self.cache.cached_exchange(parent)?;
         let fork_point = s.parent_id.as_ref().or(spawn.map(|sp| &sp.turn_id))?;
         let pos = pex.chain.iter().position(|id| id == fork_point)?;
         if spawn.is_some() {
@@ -308,16 +313,12 @@ impl App {
         Some(format!("after turn {pos}{tool}"))
     }
 
-    fn root_body(&mut self, running: bool) -> Vec<Line<'static>> {
-        let mark = if running {
-            Span::styled("● ", fg(WARNING))
-        } else {
-            Span::styled("◇ ", fg(ACCENT))
-        };
-        let name = if self.workspace.is_empty() { "workspace".to_string() } else { self.workspace.clone() };
-        let info = match self.cache.children.get(&None).map(Vec::len) {
+    fn root_body(&self, running: bool) -> Vec<Line<'static>> {
+        let mark = if running { mark('●', WARNING) } else { mark('◇', ACCENT) };
+        let name = if self.server.workspace.is_empty() { "workspace".to_string() } else { self.server.workspace.clone() };
+        let info = match self.cache.children(None).map(<[_]>::len) {
             None => "loading…".to_string(),
-            Some(n) => format!("{n} conversation{}", if n == 1 { "" } else { "s" }),
+            Some(n) => plural(n, "conversation"),
         };
         vec![
             Line::from(vec![mark, Span::styled(truncate(&name, INNER - 2), bold(TEXT))]),
@@ -325,11 +326,12 @@ impl App {
         ]
     }
 
-    fn group_body(&mut self, owner: &NodeId) -> Vec<Line<'static>> {
+    fn group_body(&self, owner: &NodeId) -> Vec<Line<'static>> {
         let ids = self.graph_subagents(owner).unwrap_or_default();
         let (mut running, mut done, mut failed) = (0, 0, 0);
         for id in &ids {
             let last = self
+                .cache
                 .exchange(id)
                 .and_then(|e| e.chain.last().cloned())
                 .and_then(|l| self.cache.nodes.get(&l).cloned());
@@ -353,17 +355,17 @@ impl App {
         }
         vec![
             Line::from(vec![
-                Span::styled("⟲ ", fg(ACCENT)),
-                Span::styled(format!("{n} subagent{}", if n == 1 { "" } else { "s" }), fg(TEXT)),
+                mark('⟲', ACCENT),
+                Span::styled(plural(n, "subagent"), fg(TEXT)),
             ]),
             Line::from(counts),
         ]
     }
 
-    fn graph_path(&mut self, sel: &GraphSel) -> HashSet<GraphSel> {
+    fn graph_path(&self, sel: &GraphSel) -> HashSet<GraphSel> {
         let mut set = HashSet::from([sel.clone()]);
         if let GraphSel::Node(id) | GraphSel::Subagents(id) = sel {
-            set.extend(self.ancestors(id).unwrap_or_default().into_iter().map(GraphSel::Node));
+            set.extend(self.cache.ancestors(id).unwrap_or_default().iter().cloned().map(GraphSel::Node));
         }
         let mut cur = sel.clone();
         while let Some(parent) = self.tree_parent(&cur) {
@@ -377,12 +379,12 @@ impl App {
         let mark = if running {
             status_span(NodeStatus::Streaming, None, NodeKind::Turn)
         } else {
-            Span::styled("· ", fg(DIM))
+            mark('·', DIM)
         };
         label_rows(mark, &s.label, fg(TEXT), 2)
     }
 
-    fn build(&mut self, focus: &HashSet<GraphSel>, markers: &HashSet<NodeId>) -> Vec<GNode> {
+    fn build(&self, focus: &HashSet<GraphSel>, markers: &HashSet<NodeId>) -> Vec<GNode> {
         let mut nodes: Vec<GNode> = vec![];
         let mut stack = vec![(GItem::Sel(GraphSel::Root), None::<usize>, 0usize)];
         while let Some((item, parent, depth)) = stack.pop() {
@@ -391,7 +393,7 @@ impl App {
             }
             let (body, edge, children, spawned) = match &item {
                 GItem::Sel(GraphSel::Root) => {
-                    let running = !self.gens.is_empty();
+                    let running = !self.server.gens.is_empty();
                     let children = self.tree_children(&GraphSel::Root).map(|c| window(c, focus, true));
                     (self.root_body(running), None, children, false)
                 }
@@ -414,7 +416,7 @@ impl App {
                     let mut body = match &summary {
                         None => vec![Line::from(Span::styled("…", fg(MUTED)))],
                         Some(s) if collapsed => self.collapsed_body(s, running),
-                        Some(s) if self.detailed => self.detailed_body(s, marker),
+                        Some(s) if self.graph.detailed => self.detailed_body(s, marker),
                         Some(s) => self.compact_body(s, marker),
                     };
                     let is_spawned = summary.as_ref().is_some_and(spawned);
@@ -438,6 +440,7 @@ impl App {
             let idx = nodes.len();
             nodes.push(GNode {
                 id: item,
+                parent,
                 children: vec![],
                 depth,
                 body,
@@ -455,27 +458,23 @@ impl App {
                 stack.push((child, Some(idx), depth + 1));
             }
         }
-        for n in &mut nodes {
-            n.children.sort();
-        }
         nodes
     }
 
-    pub fn graph_lines(&mut self, w: usize, h: usize) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+    pub fn graph_frame(&self, w: usize, h: usize) -> GraphFrame {
         let canvas_h = h.saturating_sub(1);
-        let sel = self.tree_sel.clone();
-        let mut out = self.graph_canvas(&sel, w, canvas_h);
+        let (mut out, layout, off) = self.graph_canvas(&self.graph.sel, w, canvas_h);
         out.truncate(canvas_h);
         out.resize(canvas_h, Line::default());
 
-        let mode = if self.detailed { "detailed" } else { "compact" };
-        let (bar, cursor) = if self.mode == Mode::Search {
-            let text = format!("/{}", self.search_input);
+        let mode = if self.graph.detailed { "detailed" } else { "compact" };
+        let (bar, cursor) = if matches!(self.screen, Screen::Search) {
+            let text = format!("/{}", self.graph.search);
             let col = width(&text).min(w.saturating_sub(1));
             (Line::from(Span::styled(text, fg(TEXT))), Some((canvas_h, col)))
         } else {
             let mut spans = vec![Span::styled(format!(" {mode} "), bold(ACCENT))];
-            match &self.graph_msg {
+            match &self.graph.msg {
                 Some((msg, error)) => spans.push(Span::styled(
                     msg.clone(),
                     fg(if *error { ERROR } else { MUTED }),
@@ -488,10 +487,20 @@ impl App {
             (Line::from(spans), None)
         };
         out.push(bar);
-        (out, cursor)
+        GraphFrame {
+            lines: out,
+            cursor,
+            layout,
+            off,
+        }
     }
 
-    fn graph_canvas(&mut self, sel: &GraphSel, w: usize, h: usize) -> Vec<Line<'static>> {
+    fn graph_canvas(
+        &self,
+        sel: &GraphSel,
+        w: usize,
+        h: usize,
+    ) -> (Vec<Line<'static>>, Vec<Slot>, (isize, isize)) {
         let anchor = match sel {
             GraphSel::Root => self.cursor_tree_item().map(GraphSel::Node),
             sel => Some(sel.clone()),
@@ -500,70 +509,24 @@ impl App {
         let sel = &GItem::Sel(sel.clone());
 
         let markers = self.active_markers();
-        let path = match self.cursor.clone() {
+        let path = match self.chat.cursor.clone() {
             Some(c) => self.graph_path(&GraphSel::Node(c)),
             None => HashSet::new(),
         };
 
         let mut nodes = self.build(&focus, &markers);
         if nodes.is_empty() {
-            return vec![];
+            return (vec![], vec![], self.graph.off);
         }
 
-        for i in (0..nodes.len()).rev() {
-            let kids: usize = nodes[i].children.iter().map(|&c| nodes[c].sw).sum::<usize>()
-                + GAP * nodes[i].children.len().saturating_sub(1);
-            nodes[i].sw = kids.max(BOX_W);
-        }
-
-        let mut levels: Vec<usize> = vec![];
-        for n in &nodes {
-            if levels.len() <= n.depth {
-                levels.resize(n.depth + 1, 0);
-            }
-            levels[n.depth] = levels[n.depth].max(n.height());
-        }
-        let mut level_y = vec![0usize; levels.len()];
-        for d in 1..levels.len() {
-            level_y[d] = level_y[d - 1] + levels[d - 1] + EDGE_ROWS;
-        }
-
-        let mut stack = vec![(0usize, 0usize)];
-        while let Some((i, left)) = stack.pop() {
-            nodes[i].y = level_y[nodes[i].depth];
-            let children = nodes[i].children.clone();
-            if children.is_empty() {
-                nodes[i].cx = left + nodes[i].sw / 2;
-                continue;
-            }
-            let total: usize =
-                children.iter().map(|&c| nodes[c].sw).sum::<usize>() + GAP * (children.len() - 1);
-            let mut x = left + (nodes[i].sw - total) / 2;
-            for &c in &children {
-                stack.push((c, x));
-                x += nodes[c].sw + GAP;
-            }
-        }
-        for i in (0..nodes.len()).rev() {
-            let children = &nodes[i].children;
-            if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
-                nodes[i].cx = (nodes[first].cx + nodes[last].cx) / 2;
-            }
-        }
-
-        let mut parents = vec![None; nodes.len()];
-        for (i, n) in nodes.iter().enumerate() {
-            for &c in &n.children {
-                parents[c] = Some(i);
-            }
-        }
-        self.graph_layout = nodes
+        let level_y = layout(&mut nodes);
+        let slots = nodes
             .iter()
-            .enumerate()
-            .filter(|(_, n)| n.id != GItem::Sel(GraphSel::Root))
-            .map(|(i, n)| Slot {
+            .filter(|n| n.id != GItem::Sel(GraphSel::Root))
+            .map(|n| Slot {
                 item: n.id.clone(),
-                parent: parents[i]
+                parent: n
+                    .parent
                     .and_then(|p| match &nodes[p].id {
                         GItem::Sel(s) => Some(s.clone()),
                         GItem::More(..) => None,
@@ -580,121 +543,43 @@ impl App {
                 nodes[s].cx as isize - (w / 2) as isize,
                 (nodes[s].y + nodes[s].height() / 2) as isize - (h / 2) as isize,
             ),
-            None => self.graph_off,
-        };
-        self.graph_off = (ox, oy);
-
-        let mut grid = Grid {
-            w,
-            h,
-            ox,
-            oy,
-            cells: vec![Cell::default(); w * h],
+            None => self.graph.off,
         };
 
-        let edge = fg(BORDER);
+        let mut grid = Grid::new(w, h, (ox, oy));
+        draw_edges(&mut grid, &nodes, &level_y);
         for n in &nodes {
-            if n.children.is_empty() {
-                if n.loading {
-                    grid.put(n.cx, n.y + n.height(), '┆', fg(DIM));
-                }
-                continue;
-            }
-            let bus = level_y[n.depth + 1] - 2;
-            for y in n.y + n.height()..bus {
-                grid.put(n.cx, y, '│', edge);
-            }
-            let xs: Vec<usize> = n.children.iter().map(|&c| nodes[c].cx).collect();
-            let min = xs.iter().copied().min().unwrap().min(n.cx);
-            let max = xs.iter().copied().max().unwrap().max(n.cx);
-            for x in min..=max {
-                let up = x == n.cx;
-                let down = xs.contains(&x);
-                let left = x > min;
-                let right = x < max;
-                let ch = match (up, down, left, right) {
-                    (true, true, true, true) => '┼',
-                    (true, false, true, true) => '┴',
-                    (false, true, true, true) => '┬',
-                    (true, true, false, true) => '├',
-                    (true, true, true, false) => '┤',
-                    (false, true, false, true) => '┌',
-                    (false, true, true, false) => '┐',
-                    (true, false, false, true) => '└',
-                    (true, false, true, false) => '┘',
-                    (true, true, false, false) => '│',
-                    _ => '─',
-                };
-                grid.put(x, bus, ch, edge);
-            }
-            for &c in &n.children {
-                let child = &nodes[c];
-                grid.put(child.cx, bus + 1, if child.spawned { '┆' } else { '│' }, edge);
-                if let Some(label) = &child.edge {
-                    let max = (child.sw / 2).saturating_sub(1);
-                    grid.text(child.cx + 2, bus + 1, &[Span::styled(truncate(label, max), fg(MUTED))], max);
-                }
-            }
-        }
-
-        for n in &nodes {
-            let left = n.cx - BOX_W / 2;
             let is_sel = &n.id == sel;
-            let style = if is_sel {
-                bold(ACCENT)
-            } else if match &n.id {
-                GItem::Sel(GraphSel::Root) => self.cursor.is_some(),
+            let on_path = match &n.id {
+                GItem::Sel(GraphSel::Root) => self.chat.cursor.is_some(),
                 GItem::Sel(s) => path.contains(s),
                 GItem::More(..) => false,
-            } {
+            };
+            let style = if is_sel {
+                bold(ACCENT)
+            } else if on_path {
                 fg(BORDER_ACCENT)
             } else {
                 fg(BORDER)
             };
-            let bottom = n.y + n.height() - 1;
-            grid.put(left, n.y, '┌', style);
-            grid.put(left + BOX_W - 1, n.y, '┐', style);
-            grid.put(left, bottom, '└', style);
-            grid.put(left + BOX_W - 1, bottom, '┘', style);
-            for x in left + 1..left + BOX_W - 1 {
-                grid.put(x, n.y, '─', style);
-                grid.put(x, bottom, '─', style);
-            }
-            for (r, line) in n.body.iter().enumerate() {
-                let y = n.y + 1 + r;
-                grid.put(left, y, '│', style);
-                grid.put(left + BOX_W - 1, y, '│', style);
-                for x in left + 1..left + BOX_W - 1 {
-                    grid.put(x, y, ' ', Style::default());
-                }
-                let spans: Vec<Span> = if is_sel {
-                    line.spans
-                        .iter()
-                        .map(|s| Span::styled(s.content.clone(), s.style.add_modifier(Modifier::BOLD)))
-                        .collect()
-                } else {
-                    line.spans.clone()
-                };
-                grid.text(left + 2, y, &spans, INNER);
-            }
+            draw_box(&mut grid, n, style, is_sel);
         }
-
-        grid.lines()
+        (grid.lines(), slots, (ox, oy))
     }
 
     pub fn graph_child(&mut self) {
-        let sel = self.tree_sel.clone();
+        let sel = self.graph.sel.clone();
         let Some(children) = self.tree_children(&sel) else {
             return;
         };
-        let path = match self.cursor.clone() {
+        let path = match self.chat.cursor.clone() {
             Some(c) => self.graph_path(&GraphSel::Node(c)),
             None => HashSet::new(),
         };
-        let remembered = self.graph_memory.get(&sel).filter(|m| children.contains(m)).cloned();
+        let remembered = self.graph.memory.get(&sel).filter(|m| children.contains(m)).cloned();
         let on_path = children.iter().find(|c| path.contains(*c)).cloned();
         let below = self.slot(&sel).and_then(|cur| {
-            self.graph_layout
+            self.graph.layout
                 .iter()
                 .filter(|c| c.parent == sel)
                 .filter_map(|c| match &c.item {
@@ -706,38 +591,38 @@ impl App {
         });
         let fallback = if sel == GraphSel::Root { children.last() } else { children.first() }.cloned();
         if let Some(next) = remembered.or(on_path).or(below).or(fallback) {
-            self.tree_sel = next;
+            self.graph.sel = next;
         }
     }
 
     pub fn graph_bottom(&mut self) {
-        if let Some(c) = self.cursor.clone()
-            && self.ancestors(&c).is_none()
+        if let Some(c) = self.chat.cursor.clone()
+            && self.cache.ancestors(&c).is_none()
         {
             return;
         }
         loop {
-            let sel = self.tree_sel.clone();
+            let sel = self.graph.sel.clone();
             let Some(children) = self.tree_children(&sel) else {
                 return;
             };
             self.graph_child();
-            if children.is_empty() || self.tree_sel == sel {
-                self.graph_descend = false;
+            if children.is_empty() || self.graph.sel == sel {
+                self.graph.descend = false;
                 return;
             }
         }
     }
 
     fn slot(&self, sel: &GraphSel) -> Option<Slot> {
-        self.graph_layout
+        self.graph.layout
             .iter()
             .find(|s| matches!(&s.item, GItem::Sel(x) if x == sel))
             .cloned()
     }
 
     pub fn move_spatial(&mut self, delta: isize) {
-        let sel = self.tree_sel.clone();
+        let sel = self.graph.sel.clone();
         if sel == GraphSel::Root {
             return;
         }
@@ -752,7 +637,7 @@ impl App {
             lineage.insert(p);
         }
         let target = (1..=cur.depth).rev().find_map(|d| {
-            self.graph_layout
+            self.graph.layout
                 .iter()
                 .filter(|s| s.depth == d)
                 .filter(|s| if delta > 0 { s.cx > cur.cx } else { s.cx < cur.cx })
@@ -764,14 +649,15 @@ impl App {
             return;
         };
         match &target.item {
-            GItem::Sel(s) => self.tree_sel = s.clone(),
+            GItem::Sel(s) => self.graph.sel = s.clone(),
             GItem::More(_, left) => self.reveal(&target, *left),
         }
     }
 
     fn reveal(&mut self, more: &Slot, left: bool) {
         let mut visible: Vec<(GraphSel, usize)> = self
-            .graph_layout
+            .graph
+            .layout
             .iter()
             .filter(|s| s.depth == more.depth && s.parent == more.parent)
             .filter_map(|s| match &s.item {
@@ -792,7 +678,118 @@ impl App {
         };
         let next = if left { pos.checked_sub(1) } else { Some(pos + 1) };
         if let Some(next) = next.and_then(|i| children.get(i)) {
-            self.tree_sel = next.clone();
+            self.graph.sel = next.clone();
         }
+    }
+}
+
+fn layout(nodes: &mut [GNode]) -> Vec<usize> {
+    for i in (0..nodes.len()).rev() {
+        let kids: usize = nodes[i].children.iter().map(|&c| nodes[c].sw).sum::<usize>()
+            + GAP * nodes[i].children.len().saturating_sub(1);
+        nodes[i].sw = kids.max(BOX_W);
+    }
+
+    let depth = nodes.iter().map(|n| n.depth).max().unwrap_or(0);
+    let mut levels = vec![0usize; depth + 1];
+    for n in nodes.iter() {
+        levels[n.depth] = levels[n.depth].max(n.height());
+    }
+    let mut level_y = vec![0usize; levels.len()];
+    for d in 1..levels.len() {
+        level_y[d] = level_y[d - 1] + levels[d - 1] + EDGE_ROWS;
+    }
+
+    let mut stack = vec![(0usize, 0usize)];
+    while let Some((i, left)) = stack.pop() {
+        nodes[i].y = level_y[nodes[i].depth];
+        let children = nodes[i].children.clone();
+        if children.is_empty() {
+            nodes[i].cx = left + nodes[i].sw / 2;
+            continue;
+        }
+        let total: usize = children.iter().map(|&c| nodes[c].sw).sum::<usize>() + GAP * (children.len() - 1);
+        let mut x = left + (nodes[i].sw - total) / 2;
+        for &c in &children {
+            stack.push((c, x));
+            x += nodes[c].sw + GAP;
+        }
+    }
+    for i in (0..nodes.len()).rev() {
+        let children = &nodes[i].children;
+        if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+            nodes[i].cx = (nodes[first].cx + nodes[last].cx) / 2;
+        }
+    }
+    level_y
+}
+
+fn junction(up: bool, down: bool, left: bool, right: bool) -> char {
+    match (up, down, left, right) {
+        (true, true, true, true) => '┼',
+        (true, false, true, true) => '┴',
+        (false, true, true, true) => '┬',
+        (true, true, false, true) => '├',
+        (true, true, true, false) => '┤',
+        (false, true, false, true) => '┌',
+        (false, true, true, false) => '┐',
+        (true, false, false, true) => '└',
+        (true, false, true, false) => '┘',
+        (true, true, false, false) => '│',
+        _ => '─',
+    }
+}
+
+fn draw_edges(grid: &mut Grid, nodes: &[GNode], level_y: &[usize]) {
+    let edge = fg(BORDER);
+    for n in nodes {
+        if n.children.is_empty() {
+            if n.loading {
+                grid.put(n.cx, n.y + n.height(), '┆', fg(DIM));
+            }
+            continue;
+        }
+        let bus = level_y[n.depth + 1] - 2;
+        for y in n.y + n.height()..bus {
+            grid.put(n.cx, y, '│', edge);
+        }
+        let xs: Vec<usize> = n.children.iter().map(|&c| nodes[c].cx).collect();
+        let min = xs.iter().copied().min().unwrap_or(n.cx).min(n.cx);
+        let max = xs.iter().copied().max().unwrap_or(n.cx).max(n.cx);
+        for x in min..=max {
+            grid.put(x, bus, junction(x == n.cx, xs.contains(&x), x > min, x < max), edge);
+        }
+        for &c in &n.children {
+            let child = &nodes[c];
+            grid.put(child.cx, bus + 1, if child.spawned { '┆' } else { '│' }, edge);
+            if let Some(label) = &child.edge {
+                let max = (child.sw / 2).saturating_sub(1);
+                grid.text(child.cx + 2, bus + 1, &[Span::styled(truncate(label, max), fg(MUTED))], max, Style::new());
+            }
+        }
+    }
+}
+
+fn draw_box(grid: &mut Grid, n: &GNode, style: Style, bold: bool) {
+    let left = n.cx - BOX_W / 2;
+    let right = left + BOX_W - 1;
+    let bottom = n.y + n.height() - 1;
+    grid.put(left, n.y, '┌', style);
+    grid.put(right, n.y, '┐', style);
+    grid.put(left, bottom, '└', style);
+    grid.put(right, bottom, '┘', style);
+    for x in left + 1..right {
+        grid.put(x, n.y, '─', style);
+        grid.put(x, bottom, '─', style);
+    }
+    let patch = if bold { Style::new().bold() } else { Style::new() };
+    for (r, line) in n.body.iter().enumerate() {
+        let y = n.y + 1 + r;
+        grid.put(left, y, '│', style);
+        grid.put(right, y, '│', style);
+        for x in left + 1..right {
+            grid.put(x, y, ' ', Style::default());
+        }
+        grid.text(left + 2, y, &line.spans, INNER, patch);
     }
 }

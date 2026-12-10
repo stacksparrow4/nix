@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io::{self, Read},
@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::Context;
 use fuser::{
     BackgroundSession, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags,
     Generation, INodeNo, InitFlags, KernelConfig, LockOwner, OpenAccMode, OpenFlags, Owner,
@@ -38,16 +39,16 @@ pub struct NotesFs {
 }
 
 impl NotesFs {
-    pub fn mount(dir: &Path) -> Result<NotesFs, String> {
+    pub fn mount(dir: &Path) -> anyhow::Result<NotesFs> {
         let root = openat(
             AT_FDCWD,
             dir,
             OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|e| format!("Failed to open notes dir {}: {e}", dir.display()))?;
+        .with_context(|| format!("Failed to open notes dir {}", dir.display()))?;
         let st =
-            fstat(&root).map_err(|e| format!("Failed to stat notes dir {}: {e}", dir.display()))?;
+            fstat(&root).with_context(|| format!("Failed to stat notes dir {}", dir.display()))?;
         let key = (st.st_dev as u64, st.st_ino as u64);
 
         let state = State {
@@ -65,13 +66,13 @@ impl NotesFs {
             next_fh: 1,
         };
 
-        let mountpoint = tempdir().expect("Failed to create notes mountpoint");
+        let mountpoint = tempdir().context("Failed to create notes mountpoint")?;
         let session = fuser::spawn_mount(
             Notes(Mutex::new(state)),
             mountpoint.path(),
             &Config::default(),
         )
-        .map_err(|e| format!("Failed to mount notes filesystem: {e}"))?;
+        .context("Failed to mount notes filesystem")?;
 
         Ok(NotesFs {
             _session: session,
@@ -164,12 +165,17 @@ fn time(secs: i64, nsecs: i64) -> SystemTime {
     UNIX_EPOCH + Duration::new(secs.max(0) as u64, nsecs as u32)
 }
 
+fn kind(is_file: bool, is_dir: bool) -> Option<FileType> {
+    match (is_file, is_dir) {
+        (true, _) => Some(FileType::RegularFile),
+        (_, true) => Some(FileType::Directory),
+        _ => None,
+    }
+}
+
 fn file_attr(ino: u64, st: &FileStat) -> Option<FileAttr> {
-    let kind = match st.st_mode & libc::S_IFMT {
-        libc::S_IFREG => FileType::RegularFile,
-        libc::S_IFDIR => FileType::Directory,
-        _ => return None,
-    };
+    let format = st.st_mode & libc::S_IFMT;
+    let kind = kind(format == libc::S_IFREG, format == libc::S_IFDIR)?;
     Some(FileAttr {
         ino: INodeNo(ino),
         size: st.st_size as u64,
@@ -206,9 +212,9 @@ impl State {
         let attr = file_attr(0, &st).ok_or(Errno::ENOENT)?;
         let key = (st.st_dev as u64, st.st_ino as u64);
 
-        let ino = match self.by_key.get(&key) {
-            Some(&ino) => ino,
-            None => {
+        let ino = match self.by_key.entry(key) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
                 let ino = self.next_ino;
                 self.next_ino += 1;
                 self.inodes.insert(
@@ -219,11 +225,12 @@ impl State {
                         nlookup: 0,
                     },
                 );
-                self.by_key.insert(key, ino);
-                ino
+                *entry.insert(ino)
             }
         };
-        self.inodes.get_mut(&ino).unwrap().nlookup += 1;
+        if let Some(inode) = self.inodes.get_mut(&ino) {
+            inode.nlookup += 1;
+        }
 
         Ok(FileAttr {
             ino: INodeNo(ino),
@@ -441,14 +448,9 @@ impl State {
         for entry in fs::read_dir(proc_path(self.fd(ino)?))? {
             let entry = entry?;
             let file_type = entry.file_type()?;
-            let kind = if file_type.is_file() {
-                FileType::RegularFile
-            } else if file_type.is_dir() {
-                FileType::Directory
-            } else {
-                continue;
-            };
-            entries.push((entry.ino(), kind, entry.file_name()));
+            if let Some(kind) = kind(file_type.is_file(), file_type.is_dir()) {
+                entries.push((entry.ino(), kind, entry.file_name()));
+            }
         }
         Ok(entries)
     }

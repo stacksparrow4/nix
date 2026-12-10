@@ -1,7 +1,7 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
+pub enum Context {
     Insert,
     Commands,
     Completions,
@@ -9,8 +9,7 @@ pub enum Mode {
     Visual,
     Graph,
     Search,
-    Models,
-    Endpoints,
+    Picker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,14 +46,10 @@ pub enum Action {
     CancelSearch,
     OpenModels,
     OpenParent,
-    PickModel,
-    CancelModels,
-    ModelNext,
-    ModelPrev,
-    EndpointNext,
-    EndpointPrev,
-    PickEndpoint,
-    CancelEndpoints,
+    Pick,
+    CancelPicker,
+    PickerNext,
+    PickerPrev,
     CommandNext,
     CommandPrev,
     CompleteCommand,
@@ -67,15 +62,15 @@ pub enum Action {
 }
 
 use Action::*;
-use Mode::*;
+use Context::*;
 
-const ALL: &[Mode] = &[
-    Insert, Commands, Completions, Normal, Visual, Graph, Search, Models, Endpoints,
+const ALL: &[Context] = &[
+    Insert, Commands, Completions, Normal, Visual, Graph, Search, Picker,
 ];
-const PROMPT: &[Mode] = &[Insert, Commands, Completions, Normal, Visual];
-const INSERT: &[Mode] = &[Insert, Commands, Completions];
+const PROMPT: &[Context] = &[Insert, Commands, Completions, Normal, Visual];
+const INSERT: &[Context] = &[Insert, Commands, Completions];
 
-const BINDINGS: &[(&[Mode], &str, Action)] = &[
+const BINDINGS: &[(&[Context], &str, Action)] = &[
     (&[Completions], "<Down>", CompletionNext),
     (&[Completions], "<C-n>", CompletionNext),
     (&[Completions], "<Up>", CompletionPrev),
@@ -127,18 +122,12 @@ const BINDINGS: &[(&[Mode], &str, Action)] = &[
     (&[Graph], "N", SearchPrev),
     (&[Search], "<Esc>", CancelSearch),
     (&[Search], "<CR>", RunSearch),
-    (&[Models], "<Esc>", CancelModels),
-    (&[Models], "<CR>", PickModel),
-    (&[Models], "<Down>", ModelNext),
-    (&[Models], "<C-n>", ModelNext),
-    (&[Models], "<Up>", ModelPrev),
-    (&[Models], "<C-p>", ModelPrev),
-    (&[Endpoints], "<Esc>", CancelEndpoints),
-    (&[Endpoints], "<CR>", PickEndpoint),
-    (&[Endpoints], "<Down>", EndpointNext),
-    (&[Endpoints], "<C-n>", EndpointNext),
-    (&[Endpoints], "<Up>", EndpointPrev),
-    (&[Endpoints], "<C-p>", EndpointPrev),
+    (&[Picker], "<Esc>", CancelPicker),
+    (&[Picker], "<CR>", Pick),
+    (&[Picker], "<Down>", PickerNext),
+    (&[Picker], "<C-n>", PickerNext),
+    (&[Picker], "<Up>", PickerPrev),
+    (&[Picker], "<C-p>", PickerPrev),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,7 +216,7 @@ pub enum Out {
 }
 
 pub struct Keymap {
-    bindings: Vec<(Vec<Mode>, Vec<Key>, Action)>,
+    bindings: Vec<(Vec<Context>, Vec<Key>, Action)>,
     pending: Vec<KeyEvent>,
 }
 
@@ -250,13 +239,13 @@ impl Keymap {
         !self.pending.is_empty()
     }
 
-    pub fn feed(&mut self, mode: Mode, ev: KeyEvent) -> Vec<Out> {
+    pub fn feed(&mut self, context: Context, ev: KeyEvent) -> Vec<Out> {
         self.pending.push(ev);
         let keys: Vec<Key> = self.pending.iter().map(|e| Key::from_event(*e)).collect();
 
         let mut prefix = false;
         for (modes, seq, action) in &self.bindings {
-            if !modes.contains(&mode) {
+            if !modes.contains(&context) {
                 continue;
             }
             if *seq == keys {
@@ -277,7 +266,7 @@ impl Keymap {
             return vec![Out::Key(last)];
         }
         let mut out: Vec<Out> = events.into_iter().map(Out::Key).collect();
-        out.extend(self.feed(mode, last));
+        out.extend(self.feed(context, last));
         out
     }
 }

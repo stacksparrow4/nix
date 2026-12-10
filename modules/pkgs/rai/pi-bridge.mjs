@@ -18,22 +18,14 @@ const USAGE_CACHE_FRESH_MS = 90_000;
 const USAGE_FETCH_TIMEOUT_MS = 8_000;
 const USAGE_BACKOFF_BASE_MS = 60_000;
 const USAGE_BACKOFF_MAX_MS = 15 * 60_000;
-const PERCENTILE = /^p\d+$/;
+const PERCENTILE = /^p(\d+)$/;
 
 const price = (value) => {
 	const n = Number(value ?? 0);
 	return Number.isFinite(n) ? n * 1e6 : 0;
 };
 
-const DAYBREAK_PROGRAMS = new Set(["blue", "red"]);
-const DAYBREAK_MODELS = [
-	["openai-codex", "openai-codex-responses"],
-	["openai", "openai-responses"],
-];
 const DAYBREAK_HINT = "If this account is not enrolled in Daybreak, run /daybreak off.";
-
-const supportsDaybreak = (model) =>
-	DAYBREAK_MODELS.some(([provider, api]) => model.provider === provider && model.api === api);
 
 const PARTIAL_INTERVAL_MS = 16;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
@@ -47,7 +39,6 @@ let runtime;
 let ModelRuntime;
 let cleanupSessionResources;
 let getSupportedThinkingLevels;
-let initialModels;
 
 try {
 	({ ModelRuntime } = await import("@earendil-works/pi-coding-agent"));
@@ -62,8 +53,7 @@ try {
 	const error = runtime.getError();
 	if (error) console.error(`pi models: ${error}`);
 
-	initialModels = await listModels();
-	send({ type: "ready", models: initialModels });
+	send({ type: "ready", models: await listModels() });
 } catch (e) {
 	send({ type: "fatal", error: message(e) });
 	process.exit(1);
@@ -83,8 +73,7 @@ async function refreshModels() {
 	const result = await runtime.refresh({ signal: AbortSignal.timeout(MODEL_REFRESH_TIMEOUT_MS) });
 	for (const [provider, error] of result.errors) console.error(`pi refresh ${provider}: ${message(error)}`);
 	if (result.aborted) console.error("pi refresh: timed out");
-	const models = await listModels();
-	if (JSON.stringify(models) !== JSON.stringify(initialModels)) send({ type: "models", models });
+	send({ type: "models", models: await listModels() });
 }
 
 void refreshModels().catch((e) => console.error(`pi refresh: ${message(e)}`));
@@ -116,24 +105,42 @@ function findModel(key) {
 	return runtime.getModel(key.slice(0, slash), key.slice(slash + 1));
 }
 
-async function authHeaders() {
+async function apiKey(provider, { oauth = false } = {}) {
 	try {
-		const auth = await runtime.getAuth("openrouter");
+		const auth = await runtime.getAuth(provider);
+		if (oauth && auth?.source !== "OAuth") return undefined;
 		const key = auth?.auth?.apiKey;
-		if (key) return { Authorization: `Bearer ${key}` };
+		return typeof key === "string" && key.length > 0 ? key : undefined;
 	} catch (e) {
-		console.error(`openrouter auth: ${message(e)}`);
+		console.error(`${provider} auth: ${message(e)}`);
+		return undefined;
 	}
-	return {};
+}
+
+async function fetchJson(url, headers, timeoutMs) {
+	try {
+		const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+		if (response.ok) return { kind: "ok", body: await response.json() };
+		if (response.status === 429) {
+			const retryAfter = Number(response.headers.get("retry-after"));
+			const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
+			return { kind: "rate_limited", retryAfterMs };
+		}
+		return { kind: "failed", error: `${url} returned ${response.status}` };
+	} catch (e) {
+		return { kind: "failed", error: message(e) };
+	}
 }
 
 async function getJson(path) {
-	const response = await fetch(`${OPENROUTER_API}${path}`, {
-		headers: await authHeaders(),
-		signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-	});
-	if (!response.ok) throw new Error(`${path} returned ${response.status}`);
-	return response.json();
+	const key = await apiKey("openrouter");
+	const result = await fetchJson(
+		`${OPENROUTER_API}${path}`,
+		key ? { Authorization: `Bearer ${key}` } : {},
+		HTTP_TIMEOUT_MS,
+	);
+	if (result.kind !== "ok") throw new Error(result.error ?? `${path} was rate limited`);
+	return result.body;
 }
 
 let zdrList;
@@ -178,13 +185,12 @@ async function listEndpoints({ id, model: key }) {
 			const tag = typeof endpoint.tag === "string" ? endpoint.tag : "";
 			if (!params.includes("tools") || !tag) continue;
 			const pricing = endpoint.pricing ?? {};
-			const throughput = Object.entries(endpoint.throughput_last_30m ?? {})
-				.filter(([level]) => PERCENTILE.test(level))
-				.map(([level, value]) => {
-					const tps = Number(value);
-					return { level, tps: Number.isFinite(tps) && tps > 0 ? tps : null };
-				})
-				.sort((a, b) => Number(a.level.slice(1)) - Number(b.level.slice(1)));
+			const throughput = Object.entries(endpoint.throughput_last_30m ?? {}).flatMap(([level, value]) => {
+				const match = PERCENTILE.exec(level);
+				if (!match) return [];
+				const tps = Number(value);
+				return [{ percentile: Number(match[1]), tps: Number.isFinite(tps) && tps > 0 ? tps : null }];
+			});
 			rows.push({
 				tag,
 				provider: typeof endpoint.provider_name === "string" ? endpoint.provider_name : tag,
@@ -248,10 +254,9 @@ const usageState = new Map();
 function usageStateFor(source) {
 	let state = usageState.get(source);
 	if (!state) {
-		const cached = readUsageStore()[source];
 		state = {
-			data: cached?.data,
-			fetchedAt: typeof cached?.fetchedAt === "number" ? cached.fetchedAt : 0,
+			data: undefined,
+			fetchedAt: 0,
 			inFlight: undefined,
 			backoffUntil: 0,
 			backoffMs: USAGE_BACKOFF_BASE_MS,
@@ -271,46 +276,7 @@ function adoptUsageCache(source) {
 	return state.fetchedAt > 0 && Date.now() - state.fetchedAt < USAGE_CACHE_FRESH_MS;
 }
 
-async function usageAuth(providerId) {
-	try {
-		const auth = await runtime.getAuth(providerId);
-		if (auth?.source !== "OAuth") return undefined;
-		const key = auth.auth?.apiKey;
-		return typeof key === "string" && key.length > 0 ? key : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-async function openRouterKey() {
-	try {
-		const auth = await runtime.getAuth("openrouter");
-		const key = auth?.auth?.apiKey;
-		return typeof key === "string" && key.length > 0 ? key : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-async function usageJson(url, headers) {
-	try {
-		const response = await fetch(url, {
-			headers,
-			signal: AbortSignal.timeout(USAGE_FETCH_TIMEOUT_MS),
-		});
-		if (!response.ok) {
-			if (response.status === 429) {
-				const retryAfter = Number(response.headers.get("retry-after"));
-				const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 0;
-				return { kind: "rate_limited", retryAfterMs };
-			}
-			return { kind: "skip" };
-		}
-		return { kind: "ok", body: await response.json() };
-	} catch {
-		return { kind: "skip" };
-	}
-}
+const usageJson = (url, headers) => fetchJson(url, headers, USAGE_FETCH_TIMEOUT_MS);
 
 function anthropicWindow(window) {
 	if (!window || typeof window.utilization !== "number") return undefined;
@@ -329,8 +295,8 @@ function openaiWindow(window) {
 
 async function fetchUsage(source) {
 	if (source === "anthropic") {
-		const token = await usageAuth("anthropic");
-		if (!token) return { kind: "skip" };
+		const token = await apiKey("anthropic", { oauth: true });
+		if (!token) return { kind: "failed" };
 		const result = await usageJson(ANTHROPIC_USAGE_URL, {
 			Authorization: `Bearer ${token}`,
 			"anthropic-beta": "oauth-2025-04-20",
@@ -347,7 +313,7 @@ async function fetchUsage(source) {
 	}
 	if (source === "openai") {
 		for (const providerId of ["openai-codex", "openai"]) {
-			const token = await usageAuth(providerId);
+			const token = await apiKey(providerId, { oauth: true });
 			if (!token) continue;
 			const accountId = jwtAccountId(token);
 			if (!accountId) continue;
@@ -356,7 +322,7 @@ async function fetchUsage(source) {
 				"ChatGPT-Account-Id": accountId,
 				"User-Agent": "codex-cli",
 			});
-			if (result.kind === "skip") continue;
+			if (result.kind === "failed") continue;
 			if (result.kind !== "ok") return result;
 			const limit = result.body?.rate_limit;
 			return {
@@ -367,11 +333,11 @@ async function fetchUsage(source) {
 				},
 			};
 		}
-		return { kind: "skip" };
+		return { kind: "failed" };
 	}
 	if (source === "openrouter") {
-		const key = await openRouterKey();
-		if (!key) return { kind: "skip" };
+		const key = await apiKey("openrouter");
+		if (!key) return { kind: "failed" };
 		const result = await usageJson(OPENROUTER_CREDITS_URL, {
 			Authorization: `Bearer ${key}`,
 			"Content-Type": "application/json",
@@ -379,26 +345,20 @@ async function fetchUsage(source) {
 		if (result.kind !== "ok") return result;
 		const totalCredits = result.body?.data?.total_credits;
 		const totalUsage = result.body?.data?.total_usage;
-		if (typeof totalCredits !== "number" || typeof totalUsage !== "number") return { kind: "skip" };
+		if (typeof totalCredits !== "number" || typeof totalUsage !== "number") return { kind: "failed" };
 		return {
 			kind: "ok",
 			data: { credits: { total_credits: totalCredits, total_usage: totalUsage } },
 		};
 	}
-	return { kind: "skip" };
+	return { kind: "failed" };
 }
 
-async function requestUsage(modelKey) {
-	const source = usageSourceFor(findModel(modelKey));
-	if (!source) return undefined;
+async function requestUsage(source) {
 	const state = usageStateFor(source);
 	if (state.inFlight) return state.inFlight;
 	const now = Date.now();
-	if (now < state.backoffUntil) {
-		adoptUsageCache(source);
-		return state.data;
-	}
-	if (adoptUsageCache(source)) return state.data;
+	if (adoptUsageCache(source) || now < state.backoffUntil) return state.data;
 	if (state.fetchedAt > 0 && now - state.fetchedAt < USAGE_MIN_REFRESH_MS) return state.data;
 	state.inFlight = fetchUsage(source)
 		.then((result) => {
@@ -407,12 +367,11 @@ async function requestUsage(modelKey) {
 				state.fetchedAt = Date.now();
 				state.backoffMs = USAGE_BACKOFF_BASE_MS;
 				saveUsage(source, result.data, state.fetchedAt);
-			} else if (result.kind === "rate_limited") {
-				const wait = Math.max(result.retryAfterMs, state.backoffMs);
-				state.backoffUntil = Date.now() + wait;
-				state.backoffMs = Math.min(state.backoffMs * 2, USAGE_BACKOFF_MAX_MS);
-				adoptUsageCache(source);
 			} else {
+				if (result.kind === "rate_limited") {
+					state.backoffUntil = Date.now() + Math.max(result.retryAfterMs, state.backoffMs);
+					state.backoffMs = Math.min(state.backoffMs * 2, USAGE_BACKOFF_MAX_MS);
+				}
 				adoptUsageCache(source);
 			}
 			return state.data;
@@ -428,23 +387,21 @@ async function requestUsage(modelKey) {
 }
 
 async function usage({ id, model: key }) {
+	const source = usageSourceFor(findModel(key));
+	let info = null;
 	try {
-		const data = await requestUsage(key);
-		const source = usageSourceFor(findModel(key));
-		send({ type: "usage", id, model: key, source: source ?? null, usage: data ?? null });
-	} catch {
-		send({ type: "usage", id, model: key, source: null, usage: null });
+		const data = source && (await requestUsage(source));
+		if (data) info = { model: key, source, usage: data };
+	} catch (e) {
+		console.error(`usage: ${message(e)}`);
 	}
+	send({ type: "usage", id, info });
 }
 
 async function stream({ id, model: key, context, reasoning, sessionId, pin, daybreak }) {
 	const model = findModel(key);
 	if (!model) {
 		send({ type: "failed", id, error: `Unknown model '${key}'` });
-		return;
-	}
-	if (daybreak != null && !(DAYBREAK_PROGRAMS.has(daybreak) && supportsDaybreak(model))) {
-		send({ type: "failed", id, error: `Daybreak '${daybreak}' is not available for '${key}'` });
 		return;
 	}
 
@@ -468,11 +425,10 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 	if (model.provider === "openrouter") {
 		options.headers = { "x-openrouter-metadata": "enabled" };
 	}
-	const routed = pin && model.api === "openai-completions";
-	if (routed || daybreak) {
+	if (pin || daybreak) {
 		options.onPayload = (payload) => {
 			if (payload && typeof payload === "object") {
-				if (routed) payload.provider = { only: [pin], allow_fallbacks: false };
+				if (pin) payload.provider = { only: [pin], allow_fallbacks: false };
 				if (daybreak) payload.access_programs = { cyber: `daybreak_${daybreak}` };
 			}
 			return payload;
