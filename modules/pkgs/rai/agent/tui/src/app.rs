@@ -1025,6 +1025,7 @@ impl App {
                     self.info(notice);
                 }
             }
+            Event::ModelsChanged { models } => self.on_models(models),
             Event::Resync => {
                 self.cache.clear();
                 self.children_of(None);
@@ -1337,6 +1338,27 @@ impl App {
         self.model_return = self.mode;
         self.keymap.reset();
         self.mode = Mode::Models;
+    }
+
+    fn on_models(&mut self, models: Vec<ModelInfo>) {
+        let had_model = self.current_model().is_some();
+        let selected = (self.mode == Mode::Models)
+            .then(|| self.model_matches().get(self.model_sel).map(|m| m.choice.clone()))
+            .flatten();
+        self.models = models;
+        if let Some(selected) = selected {
+            self.model_sel = self
+                .model_matches()
+                .iter()
+                .position(|m| m.choice == selected)
+                .unwrap_or(0);
+        }
+        if had_model && self.current_model().is_none() {
+            self.error(format!(
+                "Model {} is no longer available after model refresh",
+                self.model
+            ));
+        }
     }
 
     fn close_models(&mut self) {

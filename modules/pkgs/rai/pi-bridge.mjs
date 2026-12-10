@@ -38,6 +38,7 @@ const supportsDaybreak = (model) =>
 const PARTIAL_INTERVAL_MS = 16;
 const SESSION_IDLE_MS = 30 * 60 * 1000;
 const SESSION_SWEEP_MS = 60 * 1000;
+const MODEL_REFRESH_TIMEOUT_MS = 30_000;
 
 const send = (msg) => write(`${JSON.stringify(msg)}\n`);
 const message = (e) => (e instanceof Error ? e.message : String(e));
@@ -46,6 +47,7 @@ let runtime;
 let ModelRuntime;
 let cleanupSessionResources;
 let getSupportedThinkingLevels;
+let initialModels;
 
 try {
 	({ ModelRuntime } = await import("@earendil-works/pi-coding-agent"));
@@ -60,18 +62,32 @@ try {
 	const error = runtime.getError();
 	if (error) console.error(`pi models: ${error}`);
 
-	const models = (await runtime.getAvailable()).map((m) => ({
+	initialModels = await listModels();
+	send({ type: "ready", models: initialModels });
+} catch (e) {
+	send({ type: "fatal", error: message(e) });
+	process.exit(1);
+}
+
+async function listModels() {
+	return (await runtime.getAvailable()).map((m) => ({
 		provider: m.provider,
 		api: m.api,
 		model: m.id,
 		context_window: m.contextWindow,
 		thinking_levels: getSupportedThinkingLevels(m),
 	}));
-	send({ type: "ready", models });
-} catch (e) {
-	send({ type: "fatal", error: message(e) });
-	process.exit(1);
 }
+
+async function refreshModels() {
+	const result = await runtime.refresh({ signal: AbortSignal.timeout(MODEL_REFRESH_TIMEOUT_MS) });
+	for (const [provider, error] of result.errors) console.error(`pi refresh ${provider}: ${message(error)}`);
+	if (result.aborted) console.error("pi refresh: timed out");
+	const models = await listModels();
+	if (JSON.stringify(models) !== JSON.stringify(initialModels)) send({ type: "models", models });
+}
+
+void refreshModels().catch((e) => console.error(`pi refresh: ${message(e)}`));
 
 const controllers = new Map();
 const sessions = new Map();
@@ -514,4 +530,13 @@ input.on("line", (line) => {
 			console.error(`pi bridge: unknown request type ${msg.type}`);
 	}
 });
-input.on("close", () => process.exit(0));
+const shutdown = async () => {
+	try {
+		await runtime.settleCredentialWrites();
+	} catch (e) {
+		console.error(`pi credentials: ${message(e)}`);
+	}
+	process.exit(0);
+};
+input.on("close", shutdown);
+process.on("SIGTERM", shutdown);

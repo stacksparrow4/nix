@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 use crate::{
@@ -43,6 +43,7 @@ pub struct StreamRequest<'a> {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Incoming {
     Ready { models: Vec<ModelInfo> },
+    Models { models: Vec<ModelInfo> },
     Fatal { error: String },
     Partial { id: u64, message: Value },
     Done { id: u64, message: Value },
@@ -79,7 +80,7 @@ impl Process {
 struct Inner {
     program: PathBuf,
     process: tokio::sync::Mutex<Option<Process>>,
-    models: Mutex<Vec<ModelInfo>>,
+    models: watch::Sender<Vec<ModelInfo>>,
     next_id: AtomicU64,
 }
 
@@ -108,7 +109,7 @@ impl Bridge {
             inner: Arc::new(Inner {
                 program,
                 process: tokio::sync::Mutex::new(None),
-                models: Mutex::new(vec![]),
+                models: watch::channel(vec![]).0,
                 next_id: AtomicU64::new(1),
             }),
         };
@@ -117,14 +118,17 @@ impl Bridge {
     }
 
     pub fn models(&self) -> Vec<ModelInfo> {
-        self.inner.models.lock().unwrap().clone()
+        self.inner.models.borrow().clone()
+    }
+
+    pub fn subscribe_models(&self) -> watch::Receiver<Vec<ModelInfo>> {
+        self.inner.models.subscribe()
     }
 
     pub fn model(&self, key: &str) -> Result<ModelInfo, String> {
         self.inner
             .models
-            .lock()
-            .unwrap()
+            .borrow()
             .iter()
             .find(|m| m.key() == key)
             .cloned()
@@ -136,8 +140,8 @@ impl Bridge {
         if let Some(process) = current.as_ref().filter(|p| p.alive()) {
             return Ok(process.clone());
         }
-        let (process, models) = spawn(&self.inner.program).await?;
-        *self.inner.models.lock().unwrap() = models;
+        let (process, models) = spawn(&self.inner.program, self.inner.models.clone()).await?;
+        self.inner.models.send_replace(models);
         *current = Some(process.clone());
         Ok(process)
     }
@@ -222,7 +226,10 @@ impl Bridge {
     }
 }
 
-async fn spawn(program: &PathBuf) -> Result<(Process, Vec<ModelInfo>), String> {
+async fn spawn(
+    program: &PathBuf,
+    models_tx: watch::Sender<Vec<ModelInfo>>,
+) -> Result<(Process, Vec<ModelInfo>), String> {
     let mut child = Command::new(program)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -260,7 +267,7 @@ async fn spawn(program: &PathBuf) -> Result<(Process, Vec<ModelInfo>), String> {
     });
 
     let pending = Arc::new(Mutex::new(Pending::default()));
-    tokio::spawn(read_loop(child, lines, pending.clone()));
+    tokio::spawn(read_loop(child, lines, pending.clone(), models_tx));
 
     Ok((Process { input, pending }, models))
 }
@@ -289,6 +296,7 @@ async fn read_loop(
     mut child: Child,
     mut lines: Lines<BufReader<ChildStdout>>,
     pending: Arc<Mutex<Pending>>,
+    models: watch::Sender<Vec<ModelInfo>>,
 ) {
     loop {
         let line = match lines.next_line().await {
@@ -354,6 +362,16 @@ async fn read_loop(
                         }
                     }
                 }
+                continue;
+            }
+            Ok(Incoming::Models { models: list }) => {
+                models.send_if_modified(|current| {
+                    if *current == list {
+                        return false;
+                    }
+                    *current = list;
+                    true
+                });
                 continue;
             }
             Ok(Incoming::Ready { .. } | Incoming::Fatal { .. }) => continue,

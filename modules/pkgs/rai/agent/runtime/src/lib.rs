@@ -136,7 +136,7 @@ impl Runtime {
             ..tools.clone()
         };
         let forked_tools = tools.clone();
-        Ok(Runtime {
+        let runtime = Runtime {
             inner: Arc::new(Inner {
                 workspace,
                 system_prompt,
@@ -166,11 +166,28 @@ impl Runtime {
                 goals: Mutex::new(Goals::default()),
                 finished: Notify::new(),
             }),
-        })
+        };
+        tokio::spawn(watch_models(Arc::downgrade(&runtime.inner)));
+        Ok(runtime)
     }
 
     pub fn workspace(&self) -> &str {
         &self.inner.workspace
+    }
+
+    fn notify_models(&self, previous: &mut Vec<ModelInfo>) {
+        let models = self.models();
+        if models == *previous {
+            return;
+        }
+        if !models.iter().any(|m| m.key() == self.inner.default_model) {
+            eprintln!(
+                "default model '{}' is no longer available after model refresh",
+                self.inner.default_model
+            );
+        }
+        *previous = models.clone();
+        let _ = self.inner.events.send(Event::ModelsChanged { models });
     }
 
     pub fn models(&self) -> Vec<ModelInfo> {
@@ -829,5 +846,22 @@ impl TurnStore for LocalStore {
 
     fn publish_turn(&self, node: &Node) {
         let _ = self.rt.inner.events.send(Event::NodeUpdated(node.clone()));
+    }
+}
+
+async fn watch_models(inner: std::sync::Weak<Inner>) {
+    let (mut models, mut previous) = {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        let runtime = Runtime { inner };
+        (runtime.inner.bridge.subscribe_models(), runtime.models())
+    };
+    models.mark_unchanged();
+    while models.changed().await.is_ok() {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        Runtime { inner }.notify_models(&mut previous);
     }
 }

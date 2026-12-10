@@ -171,6 +171,9 @@ pub enum Event {
         goal: Option<GoalInfo>,
         notice: Option<String>,
     },
+    ModelsChanged {
+        models: Vec<ModelInfo>,
+    },
     Resync,
 }
 
