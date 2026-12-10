@@ -1,15 +1,13 @@
 {
   self,
   inputs,
-  moduleWithSystem,
   ...
 }:
 
 {
   flake.nixosConfigurations.perch = inputs.nixpkgs.lib.nixosSystem {
     modules = [
-      (moduleWithSystem (
-        { self', ... }:
+      (
         {
           pkgsUnstable,
           lib,
@@ -43,8 +41,6 @@
                 nvim
                 programming
                 gui
-                pi
-                sprrw-pi
                 rai
                 ssh
               ];
@@ -118,7 +114,7 @@
 
           system.stateVersion = "26.11";
         }
-      ))
+      )
     ];
   };
 }
