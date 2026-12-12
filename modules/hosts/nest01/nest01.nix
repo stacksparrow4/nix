@@ -44,7 +44,6 @@
                 sec-gui
                 gui
                 pi
-                sprrw-pi
                 rai
                 sops
                 ssh
