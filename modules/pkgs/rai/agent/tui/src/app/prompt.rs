@@ -279,10 +279,13 @@ impl App {
         let Some(sandbox) = self.ready_sandbox() else {
             return false;
         };
+        let Some(launch) = self.launch_params(sandbox) else {
+            return false;
+        };
         let request = Request::Submit {
             parent,
             text: unescape_command(&text).to_string(),
-            launch: self.launch_params(sandbox),
+            launch,
             reset,
         };
         self.send(request, Pending::Submit { text, reset });
@@ -321,12 +324,15 @@ impl App {
         let Some(sandbox) = self.ready_sandbox() else {
             return;
         };
+        let Some(launch) = self.launch_params(sandbox) else {
+            return;
+        };
         self.editor.take();
         let request = Request::GoalStart {
             objective,
             parent: self.chat.cursor.clone(),
             generation,
-            launch: self.launch_params(sandbox),
+            launch,
             limit: self.settings.goal_limit,
         };
         self.send(request, Pending::Goal);

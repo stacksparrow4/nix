@@ -1,7 +1,8 @@
 pub mod client;
 
 pub use rai_ai::{
-    AssistantMessage, Content, Daybreak, EndpointRow, INHERIT, ModelInfo, OPENROUTER, Pin, PiStop,
+    AssistantMessage, AuthEvent, AuthLink, AuthMethod, AuthOption, AuthPrompt, AuthProvider,
+    AuthState, Content, LoginUpdate, Daybreak, EndpointRow, INHERIT, ModelInfo, OPENROUTER, Pin, PiStop,
     ROUTING_API, StopReason, SubagentModel, Thinking, TokenUsage, ToolCall, UsageCredits,
     UsageInfo, UsageSnapshot, UsageSource, UsageWindow, percentiles, routable,
 };
@@ -62,6 +63,11 @@ pub enum Request {
     Pin { model: String, pin: Pin },
     RefreshPin { model: String },
     Complete { sandbox: String, prefix: String },
+    AuthProviders,
+    Login { provider: String, method: AuthMethod },
+    LoginAnswer { login: u64, prompt: u64, value: String },
+    LoginCancel { login: u64 },
+    Logout { provider: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -144,6 +150,12 @@ pub struct EndpointList {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelList {
+    pub models: Vec<ModelInfo>,
+    pub configured: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CostChange {
     pub model: String,
     pub pin: Pin,
@@ -178,6 +190,8 @@ pub enum Response {
     Completions(Vec<Completion>),
     Dequeued(Vec<Queued>),
     Goal(Option<GoalInfo>),
+    AuthProviders(Vec<AuthProvider>),
+    Models(ModelList),
     Ok,
 }
 
@@ -201,6 +215,10 @@ pub enum Event {
     ModelsChanged {
         models: Vec<ModelInfo>,
     },
+    Login {
+        login: u64,
+        update: LoginUpdate,
+    },
     Resync,
 }
 
@@ -208,7 +226,9 @@ pub enum Event {
 pub struct Hello {
     pub workspace: String,
     pub models: Vec<ModelInfo>,
-    pub default_model: String,
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub notices: Vec<String>,
     pub generations: Vec<Generation>,
     pub pins: std::collections::HashMap<String, Pin>,
     pub queues: std::collections::HashMap<String, Vec<Queued>>,

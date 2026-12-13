@@ -68,6 +68,16 @@ pub const COMMANDS: &[Command] = &[
         Run::Words(App::goal_last_lap),
     ),
     command(
+        "login",
+        "Sign in to a provider with an account or API key",
+        Run::Rest(App::cmd_login),
+    ),
+    command(
+        "logout",
+        "Remove stored credentials for a provider",
+        Run::Rest(App::cmd_logout),
+    ),
+    command(
         "parent",
         "Return from a subagent to its parent conversation",
         Run::Plain(App::cmd_parent),

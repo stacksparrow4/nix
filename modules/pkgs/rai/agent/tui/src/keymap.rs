@@ -48,6 +48,7 @@ pub enum Action {
     OpenParent,
     Pick,
     CancelPicker,
+    CopyLink,
     PickerNext,
     PickerPrev,
     CommandNext,
@@ -128,6 +129,7 @@ const BINDINGS: &[(&[Context], &str, Action)] = &[
     (&[Picker], "<C-n>", PickerNext),
     (&[Picker], "<Up>", PickerPrev),
     (&[Picker], "<C-p>", PickerPrev),
+    (&[Picker], "<C-x>", CopyLink),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

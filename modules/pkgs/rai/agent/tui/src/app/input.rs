@@ -24,7 +24,9 @@ impl App {
             },
             Screen::Graph => Context::Graph,
             Screen::Search => Context::Search,
-            Screen::Models(_) | Screen::Endpoints(_) => Context::Picker,
+            Screen::Models(_) | Screen::Endpoints(_) | Screen::Providers(_) | Screen::Login(_) => {
+                Context::Picker
+            }
         }
     }
 
@@ -56,9 +58,9 @@ impl App {
                 self.editor.insert(&text);
             }
             Screen::Search => self.graph.search.push_str(&text.replace('\n', " ")),
-            Screen::Models(_) | Screen::Endpoints(_) => {
+            Screen::Models(_) | Screen::Endpoints(_) | Screen::Providers(_) | Screen::Login(_) => {
                 if let Some(p) = self.picker_mut() {
-                    p.edit(|f| f.push_str(&text.replace('\n', " ")));
+                    p.edit(|f| f.push_str(text.replace('\n', " ").trim()));
                 }
             }
             _ => {}
@@ -78,7 +80,7 @@ impl App {
                 }
                 _ => {}
             },
-            Screen::Models(_) | Screen::Endpoints(_) => {
+            Screen::Models(_) | Screen::Endpoints(_) | Screen::Providers(_) | Screen::Login(_) => {
                 if let Some(p) = self.picker_mut() {
                     match ev.code {
                         KeyCode::Char(c) => p.edit(|f| f.push(c)),
@@ -117,8 +119,11 @@ impl App {
     }
 
     fn abort(&mut self) {
-        if matches!(self.screen, Screen::Models(_) | Screen::Endpoints(_)) {
-            self.close_picker();
+        if matches!(
+            self.screen,
+            Screen::Models(_) | Screen::Endpoints(_) | Screen::Providers(_) | Screen::Login(_)
+        ) {
+            self.cancel_picker();
             return;
         }
         if self.abort_viewed() {
@@ -225,7 +230,8 @@ impl App {
             Action::OpenModels => self.open_models(ModelTarget::Main),
             Action::OpenParent => self.open_parent(),
             Action::Pick => self.pick(),
-            Action::CancelPicker => self.close_picker(),
+            Action::CancelPicker => self.cancel_picker(),
+            Action::CopyLink => self.copy_login_link(),
             Action::PickerNext => self.move_picker(1),
             Action::PickerPrev => self.move_picker(-1),
             Action::CommandNext => self.move_command(1),

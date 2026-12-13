@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -97,12 +97,9 @@ impl Workspace {
         Some(self.root.join("notes").join(notes.as_str()))
     }
 
-    pub fn user_config(&self) -> Result<PathBuf> {
+    pub fn user_config(&self) -> Option<PathBuf> {
         let path = self.root.join("config.json");
-        if !path.is_file() {
-            bail!("{} does not exist", path.display());
-        }
-        Ok(path)
+        path.is_file().then_some(path)
     }
 
     pub fn state_file(&self, name: &str) -> Result<PathBuf> {

@@ -7,6 +7,7 @@ use rai_protocol::{
 use super::{App, Pending, Screen};
 
 const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
+const NO_MODEL: &str = "No model selected. Run /login to sign in to a provider, or press ctrl+l to pick a model.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelTarget {
@@ -37,7 +38,7 @@ impl Picker {
         }
     }
 
-    fn matches(&self, hay: &str) -> bool {
+    pub(super) fn matches(&self, hay: &str) -> bool {
         let hay = hay.to_lowercase();
         self.filter
             .to_lowercase()
@@ -78,11 +79,11 @@ impl ModelPicker {
             .map(|m| m.choice.clone())
     }
 
-    fn select(&mut self, models: &[ModelInfo], choice: &SubagentModel) {
+    fn select(&mut self, models: &[ModelInfo], choice: Option<&SubagentModel>) {
         self.picker.sel = self
             .matches(models)
             .iter()
-            .position(|m| m.choice == *choice)
+            .position(|m| Some(&m.choice) == choice)
             .unwrap_or(0);
     }
 }
@@ -183,13 +184,39 @@ impl App {
         }
     }
 
-    pub(super) fn launch_params(&self, sandbox: String) -> LaunchParams {
-        LaunchParams {
+    pub(super) fn launch_params(&mut self, sandbox: String) -> Option<LaunchParams> {
+        let Some(model) = self.settings.model.clone() else {
+            self.error(NO_MODEL);
+            return None;
+        };
+        Some(LaunchParams {
             sandbox,
-            model: self.settings.model.clone(),
+            model,
             thinking: self.effective_thinking(),
             daybreak: self.settings.daybreak,
             subagent_model: self.settings.subagent_model.clone(),
+        })
+    }
+
+    pub fn model_label(&self) -> &str {
+        self.settings.model.as_deref().unwrap_or("no model")
+    }
+
+    pub(super) fn check_startup_models(&mut self) {
+        if let Some(key) = self.settings.model.clone() {
+            match self.model_info(&key) {
+                Some(_) => self.warn_unpinned(&key, "/or-model"),
+                None if self.server.models.is_empty() => {}
+                None => self.error(format!(
+                    "Model {key} is not available. Run /login to sign in to its provider, or press ctrl+l to pick another."
+                )),
+            }
+        }
+        if let Some(key) = self.settings.subagent_model.key().map(str::to_string)
+            && !self.server.models.is_empty()
+            && self.model_info(&key).is_none()
+        {
+            self.error(format!("Subagent model {key} is not available."));
         }
     }
 
@@ -256,7 +283,7 @@ impl App {
             }
             (Some(program), _) => self.info(format!(
                 "Daybreak {program} (not sent for {})",
-                self.settings.model
+                self.model_label()
             )),
         }
     }
@@ -266,7 +293,7 @@ impl App {
     }
 
     pub fn current_model(&self) -> Option<&ModelInfo> {
-        self.model_info(&self.settings.model)
+        self.model_info(self.settings.model.as_deref()?)
     }
 
     pub fn subagent_model_info(&self) -> Option<&ModelInfo> {
@@ -276,10 +303,10 @@ impl App {
         }
     }
 
-    pub fn model_selected(&self, target: ModelTarget) -> SubagentModel {
+    pub fn model_selected(&self, target: ModelTarget) -> Option<SubagentModel> {
         match target {
-            ModelTarget::Main => SubagentModel::Model(self.settings.model.clone()),
-            ModelTarget::Subagent => self.settings.subagent_model.clone(),
+            ModelTarget::Main => self.settings.model.clone().map(SubagentModel::Model),
+            ModelTarget::Subagent => Some(self.settings.subagent_model.clone()),
         }
     }
 
@@ -300,7 +327,7 @@ impl App {
             picker: Picker::default(),
             target,
         };
-        picker.select(&self.server.models, &self.model_selected(target));
+        picker.select(&self.server.models, self.model_selected(target).as_ref());
         self.keymap.reset();
         self.screen = Screen::Models(picker);
     }
@@ -313,13 +340,20 @@ impl App {
         };
         self.server.models = models;
         if let (Some(selected), Screen::Models(p)) = (selected, &mut self.screen) {
-            p.select(&self.server.models, &selected);
+            p.select(&self.server.models, Some(&selected));
         }
         if had_model && self.current_model().is_none() {
             self.error(format!(
                 "Model {} is no longer available after model refresh",
-                self.settings.model
+                self.model_label()
             ));
+        }
+    }
+
+    pub(super) fn cancel_picker(&mut self) {
+        match self.screen {
+            Screen::Login(_) => self.cancel_login(),
+            _ => self.close_picker(),
         }
     }
 
@@ -332,6 +366,8 @@ impl App {
         match &mut self.screen {
             Screen::Models(p) => Some(&mut p.picker),
             Screen::Endpoints(p) => Some(&mut p.picker),
+            Screen::Providers(p) => Some(&mut p.picker),
+            Screen::Login(flow) => flow.prompt.as_mut().map(|p| &mut p.picker),
             _ => None,
         }
     }
@@ -340,6 +376,8 @@ impl App {
         let len = match &self.screen {
             Screen::Models(p) => p.matches(&self.server.models).len(),
             Screen::Endpoints(p) => p.matches().len(),
+            Screen::Providers(p) => p.matches().len(),
+            Screen::Login(flow) => flow.prompt.as_ref().map_or(0, |p| p.options().len()),
             _ => return,
         };
         if let Some(p) = self.picker_mut() {
@@ -351,6 +389,8 @@ impl App {
         match &self.screen {
             Screen::Models(_) => self.pick_model(),
             Screen::Endpoints(_) => self.pick_endpoint(),
+            Screen::Providers(_) => self.pick_provider(),
+            Screen::Login(_) => self.answer_login(),
             _ => {}
         }
     }
@@ -372,7 +412,11 @@ impl App {
             (ModelTarget::Main, SubagentModel::Model(key)) => key,
             (ModelTarget::Main, SubagentModel::Inherit) => return,
         };
-        self.settings.model = key.clone();
+        self.set_model(key);
+    }
+
+    pub(super) fn set_model(&mut self, key: String) {
+        self.settings.model = Some(key.clone());
         self.info(format!("Model: {key}"));
         self.warn_unpinned(&key, "/or-model");
         self.refresh_pin();
@@ -406,7 +450,7 @@ impl App {
     pub(super) fn on_usage(&mut self, info: Option<UsageInfo>) {
         self.usage.inflight = false;
         if let Some(info) = info
-            && info.model == self.settings.model
+            && Some(&info.model) == self.settings.model.as_ref()
         {
             self.usage.info = Some(info);
         }

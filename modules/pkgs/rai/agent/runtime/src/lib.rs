@@ -19,7 +19,7 @@ use rai_agent::{
 };
 use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, Thinking, UsageInfo, routable};
 use rai_protocol::{
-    Completion, CostChange, Event, LaunchParams, QueueKind, Queued, SandboxInfo, Submitted,
+    Completion, CostChange, Event, LaunchParams, ModelList, QueueKind, Queued, SandboxInfo, Submitted,
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -54,7 +54,7 @@ pub struct RuntimeConfig {
     pub system_prompt: String,
     pub subagent_system_prompt: String,
     pub tools: Tools,
-    pub default_model: String,
+    pub preferred_model: Option<String>,
     pub allowed: Option<Vec<String>>,
 }
 
@@ -133,7 +133,7 @@ struct Inner {
     forked: Agent,
     subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
-    default_model: String,
+    preferred_model: Option<String>,
     allowed: Option<Vec<String>>,
     writer: Writer,
     readers: Arc<ReadPool>,
@@ -159,7 +159,7 @@ impl Runtime {
             system_prompt,
             subagent_system_prompt,
             tools,
-            default_model,
+            preferred_model,
             allowed,
         } = config;
         let store = Store::open(&db_path)?;
@@ -195,7 +195,7 @@ impl Runtime {
                 },
                 subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,
-                default_model,
+                preferred_model,
                 allowed,
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
@@ -223,12 +223,6 @@ impl Runtime {
         if models == *previous {
             return;
         }
-        if !models.iter().any(|m| m.key() == self.inner.default_model) {
-            eprintln!(
-                "default model '{}' is no longer available after model refresh",
-                self.inner.default_model
-            );
-        }
         *previous = models.clone();
         let _ = self.inner.events.send(Event::ModelsChanged { models });
     }
@@ -246,8 +240,59 @@ impl Runtime {
             .is_none_or(|allowed| allowed.iter().any(|m| m == key))
     }
 
-    pub fn default_model(&self) -> &str {
-        &self.inner.default_model
+    pub fn bridge(&self) -> &Bridge {
+        &self.inner.bridge
+    }
+
+    pub fn configured_model(&self) -> Option<String> {
+        let models = self.models();
+        let available = |key: &str| models.iter().any(|m| m.key() == key);
+        self.inner
+            .preferred_model
+            .clone()
+            .filter(|key| available(key))
+            .or_else(|| {
+                self.inner
+                    .allowed
+                    .as_ref()?
+                    .iter()
+                    .find(|key| available(key))
+                    .cloned()
+            })
+    }
+
+    pub fn default_model(&self) -> Option<String> {
+        self.configured_model()
+            .or_else(|| self.models().first().map(ModelInfo::key))
+    }
+
+    pub fn model_list(&self) -> ModelList {
+        ModelList {
+            models: self.models(),
+            configured: self.configured_model(),
+        }
+    }
+
+    pub fn model_notices(&self) -> Vec<String> {
+        if self.models().is_empty() {
+            return vec!["No models are available. Run /login to sign in to a provider.".to_string()];
+        }
+        let all = self.inner.bridge.models();
+        let known = |key: &str| all.iter().any(|m| m.key() == key);
+        let mut notices = vec![];
+        if let Some(key) = &self.inner.preferred_model
+            && !known(key)
+        {
+            notices.push(format!(
+                "defaultModel '{key}' is not available. Run /login to sign in to its provider."
+            ));
+        }
+        for key in self.inner.allowed.iter().flatten() {
+            if !known(key) {
+                notices.push(format!("models-list entry '{key}' is not available."));
+            }
+        }
+        notices
     }
 
     pub fn pins(&self) -> HashMap<String, Pin> {

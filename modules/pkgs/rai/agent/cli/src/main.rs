@@ -52,10 +52,22 @@ struct ClientConfig {
     goal_limit: Option<f64>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct UserConfig {
-    default_model: String,
+    default_model: Option<String>,
+}
+
+fn read_user_config() -> Result<UserConfig, String> {
+    let raw = match std::fs::read_to_string(USER_CONFIG_PATH) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(UserConfig::default()),
+        Err(e) => return Err(format!("Failed to read {USER_CONFIG_PATH}: {e}")),
+    };
+    if raw.trim().is_empty() {
+        return Ok(UserConfig::default());
+    }
+    serde_json::from_str(&raw).map_err(|e| format!("Invalid {USER_CONFIG_PATH}: {e}"))
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
@@ -83,32 +95,13 @@ async fn run() -> Result<(), String> {
 }
 
 async fn serve(config: ServerConfig) -> Result<(), String> {
-    let user: UserConfig = read_json(USER_CONFIG_PATH)?;
-
-    let bridge = Bridge::start(config.pi_bridge).await?;
-    bridge.model(&user.default_model).map_err(|_| {
-        format!(
-            "defaultModel '{}' is not an available pi model",
-            user.default_model
-        )
-    })?;
-
+    let user = read_user_config()?;
     let allowed = config.models;
-    if let Some(allowed) = &allowed
-        && let Some(missing) = allowed.iter().find(|m| bridge.model(m).is_err())
-    {
-        return Err(format!(
-            "models-list entry '{missing}' is not an available pi model"
-        ));
+    if allowed.as_ref().is_some_and(Vec::is_empty) {
+        return Err("models-list must not be empty".to_string());
     }
 
-    let default_model = match &allowed {
-        Some(allowed) if !allowed.contains(&user.default_model) => allowed
-            .first()
-            .cloned()
-            .ok_or("models-list must not be empty")?,
-        _ => user.default_model,
-    };
+    let bridge = Bridge::start(config.pi_bridge).await?;
 
     let rt = Runtime::start(
         RuntimeConfig {
@@ -123,7 +116,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
                 web_search: config.web_search,
                 task: config.subagents,
             },
-            default_model,
+            preferred_model: user.default_model,
             allowed,
         },
         bridge,
@@ -143,16 +136,8 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
 
 async fn client(config: ClientConfig) -> Result<(), String> {
     let (conn, hello, incoming) = Connection::connect(&config.socket).await?;
-    let model = config.model.unwrap_or_else(|| hello.default_model.clone());
-    if !hello.models.iter().any(|m| m.key() == model) {
-        return Err(format!("Unknown model '{model}'"));
-    }
+    let model = config.model.or_else(|| hello.default_model.clone());
     let subagent_model = config.subagent_model.unwrap_or_default();
-    if let Some(key) = subagent_model.key()
-        && !hello.models.iter().any(|m| m.key() == key)
-    {
-        return Err(format!("Unknown subagent model '{key}'"));
-    }
     let startup = rai_tui::Startup {
         session: config.session,
         mode: config.mode,

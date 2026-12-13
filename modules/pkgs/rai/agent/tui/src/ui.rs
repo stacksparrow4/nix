@@ -1,6 +1,6 @@
 use std::{borrow::Cow, ops::Range, sync::OnceLock, time::Instant};
 
-use rai_protocol::{QueueKind, SandboxState, UsageSource, percentiles};
+use rai_protocol::{AuthEvent, AuthPrompt, AuthState, QueueKind, SandboxState, UsageSource, percentiles};
 use rai_protocol::{SandboxMode, context_percent, context_used, now_ms, one_line};
 use ratatui::{
     style::Style,
@@ -8,12 +8,12 @@ use ratatui::{
 };
 
 use crate::{
-    app::{App, EndpointPicker, ModelPicker, ModelTarget, Screen},
+    app::{App, AuthMode, EndpointPicker, LoginFlow, ModelPicker, ModelTarget, ProviderPicker, Screen},
     complete,
     conversation::View,
     editor::ViMode,
     term::ansi,
-    text::{truncate, width},
+    text::{truncate, width, wrap_styled},
     theme::*,
 };
 
@@ -163,6 +163,8 @@ pub fn document(app: &App, width: usize) -> (Vec<String>, (usize, usize)) {
     let cursor = match &app.screen {
         Screen::Models(p) => model_picker(app, p, width, &mut lines),
         Screen::Endpoints(p) => endpoint_picker(app, p, width, &mut lines),
+        Screen::Providers(p) => provider_picker(p, width, &mut lines),
+        Screen::Login(flow) => login_flow(flow, width, &mut lines),
         _ => prompt(app, width, &mut lines),
     };
     lines.push(ansi(&footer(app, width), width));
@@ -273,7 +275,7 @@ fn model_picker(app: &App, p: &ModelPicker, w: usize, lines: &mut Vec<String>) -
         let selected = i == p.picker.sel;
         let detail = match m.info {
             Some(info) => format!("  {}", tokens(info.context_window)),
-            None => format!("  same as {}", app.settings.model),
+            None => format!("  same as {}", app.model_label()),
         };
         let mut spans = vec![
             Span::styled(arrow(selected), fg(ACCENT)),
@@ -283,7 +285,7 @@ fn model_picker(app: &App, p: &ModelPicker, w: usize, lines: &mut Vec<String>) -
             ),
             Span::styled(detail, fg(DIM)),
         ];
-        if m.choice == current {
+        if Some(&m.choice) == current.as_ref() {
             spans.push(Span::styled(" ✓", fg(SUCCESS)));
         }
         lines.push(ansi(&Line::from(spans), w));
@@ -291,6 +293,194 @@ fn model_picker(app: &App, p: &ModelPicker, w: usize, lines: &mut Vec<String>) -
     counter(lines, w, "   ", p.picker.sel, matches.len(), PICKER_ROWS, fg(DIM));
     rule(lines, w, border);
     cursor
+}
+
+fn wrapped(lines: &mut Vec<String>, w: usize, indent: &str, text: &str, style: Style) {
+    let room = w.saturating_sub(width(indent)).max(1);
+    for row in wrap_styled(&[Span::styled(text.to_string(), style)], room) {
+        let mut spans = vec![Span::raw(indent.to_string())];
+        spans.extend(row.spans);
+        lines.push(ansi(&Line::from(spans), w));
+    }
+}
+
+fn provider_picker(p: &ProviderPicker, w: usize, lines: &mut Vec<String>) -> (usize, usize) {
+    let border = fg(BORDER_ACCENT);
+    lines.push(String::new());
+    rule(lines, w, border);
+    let prompt = match p.mode {
+        AuthMode::Login => " log in to: ",
+        AuthMode::Logout => " log out of: ",
+    };
+    let cursor = filter_row(lines, w, prompt, &p.picker.filter);
+
+    let matches = p.matches();
+    if matches.is_empty() {
+        push(lines, w, "   No matching providers", fg(MUTED));
+    }
+    for i in list_window(p.picker.sel, matches.len(), PICKER_ROWS) {
+        let entry = matches[i];
+        let selected = i == p.picker.sel;
+        let detail = match entry.detail() {
+            Some(detail) => format!("  {} · {detail}", entry.method.label()),
+            None => format!("  {}", entry.method.label()),
+        };
+        let mut spans = vec![
+            Span::styled(arrow(selected), fg(ACCENT)),
+            Span::styled(
+                entry.provider.name.clone(),
+                if selected { bold(ACCENT) } else { fg(TEXT) },
+            ),
+            Span::styled(detail, fg(DIM)),
+        ];
+        if p.mode == AuthMode::Login {
+            if entry.configured() {
+                spans.push(Span::styled(" ✓", fg(SUCCESS)));
+            } else if entry.provider.status == Some(AuthState::Unresolved) {
+                spans.push(Span::styled(" (stored credential not working)", fg(MUTED)));
+            }
+        }
+        lines.push(ansi(&Line::from(spans), w));
+    }
+    counter(lines, w, "   ", p.picker.sel, matches.len(), PICKER_ROWS, fg(DIM));
+    let help = match p.mode {
+        AuthMode::Login => "type to filter · ↑↓ move · enter log in · esc cancel",
+        AuthMode::Logout => "type to filter · ↑↓ move · enter log out · esc cancel",
+    };
+    push(lines, w, help, fg(DIM));
+    rule(lines, w, border);
+    cursor
+}
+
+fn login_flow(flow: &LoginFlow, w: usize, lines: &mut Vec<String>) -> (usize, usize) {
+    let border = fg(BORDER_ACCENT);
+    lines.push(String::new());
+    rule(lines, w, border);
+    push(
+        lines,
+        w,
+        format!(" Log in to {} ({})", flow.name, flow.method.label()),
+        bold(ACCENT),
+    );
+
+    for event in &flow.events {
+        match event {
+            AuthEvent::AuthUrl { url, instructions } => {
+                push(lines, w, " Open this URL in your browser:", fg(TEXT));
+                wrapped(lines, w, "   ", url, fg(ACCENT));
+                if let Some(instructions) = instructions {
+                    wrapped(lines, w, " ", instructions, fg(MUTED));
+                }
+            }
+            AuthEvent::DeviceCode {
+                user_code,
+                verification_uri,
+            } => {
+                push(lines, w, " Open this URL in your browser:", fg(TEXT));
+                wrapped(lines, w, "   ", verification_uri, fg(ACCENT));
+                lines.push(ansi(
+                    &Line::from(vec![
+                        Span::styled(" Enter code: ", fg(TEXT)),
+                        Span::styled(user_code.clone(), bold(ACCENT)),
+                    ]),
+                    w,
+                ));
+            }
+            AuthEvent::Info { message, links } => {
+                wrapped(lines, w, " ", message, fg(TEXT));
+                for link in links {
+                    let text = match &link.label {
+                        Some(label) => format!("{label}: {}", link.url),
+                        None => link.url.clone(),
+                    };
+                    wrapped(lines, w, "   ", &text, fg(ACCENT));
+                }
+            }
+            AuthEvent::Progress { message } => wrapped(lines, w, " ", message, fg(MUTED)),
+        }
+    }
+
+    let mut cursor = None;
+    match &flow.prompt {
+        None => {
+            lines.push(ansi(
+                &Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(spinner(), fg(ACCENT)),
+                    Span::styled(" Waiting…", fg(MUTED)),
+                ]),
+                w,
+            ));
+        }
+        Some(prompt) => {
+            lines.push(String::new());
+            wrapped(lines, w, " ", prompt.request.message(), fg(TEXT));
+            match &prompt.request {
+                AuthPrompt::Select { .. } => {
+                    cursor = Some(filter_row(lines, w, " filter: ", &prompt.picker.filter));
+                    let options = prompt.options();
+                    if options.is_empty() {
+                        push(lines, w, "   No matching options", fg(MUTED));
+                    }
+                    for i in list_window(prompt.picker.sel, options.len(), PICKER_ROWS) {
+                        let option = options[i];
+                        let selected = i == prompt.picker.sel;
+                        let mut spans = vec![
+                            Span::styled(arrow(selected), fg(ACCENT)),
+                            Span::styled(
+                                option.label.clone(),
+                                if selected { bold(ACCENT) } else { fg(TEXT) },
+                            ),
+                        ];
+                        if let Some(description) = &option.description {
+                            spans.push(Span::styled(format!("  {description}"), fg(DIM)));
+                        }
+                        lines.push(ansi(&Line::from(spans), w));
+                    }
+                    counter(lines, w, "   ", prompt.picker.sel, options.len(), PICKER_ROWS, fg(DIM));
+                }
+                request => {
+                    let value = match request {
+                        AuthPrompt::Secret { .. } => "•".repeat(prompt.picker.filter.chars().count()),
+                        _ => prompt.picker.filter.clone(),
+                    };
+                    let row = lines.len();
+                    let shown = truncate(&value, w.saturating_sub(4));
+                    let col = (3 + width(&shown)).min(w.saturating_sub(1));
+                    let mut spans = vec![Span::styled(" > ", fg(ACCENT)), Span::styled(shown, fg(TEXT))];
+                    if value.is_empty()
+                        && let Some(placeholder) = request.placeholder()
+                    {
+                        spans.push(Span::styled(placeholder.to_string(), fg(DIM)));
+                    }
+                    lines.push(ansi(&Line::from(spans), w));
+                    cursor = Some((row, col));
+                }
+            }
+        }
+    }
+
+    lines.push(String::new());
+    let mut help = vec![];
+    if prompt_is_select(flow) {
+        help.push("↑↓ move · enter select");
+    } else if flow.prompt.is_some() {
+        help.push("enter submit");
+    }
+    if flow.link.is_some() {
+        help.push(if flow.copied { "ctrl+x copied" } else { "ctrl+x copy link" });
+    }
+    help.push("esc cancel");
+    let help_row = lines.len();
+    push(lines, w, format!(" {}", help.join(" · ")), fg(DIM));
+    rule(lines, w, border);
+    cursor.unwrap_or((help_row, 0))
+}
+
+fn prompt_is_select(flow: &LoginFlow) -> bool {
+    flow.prompt
+        .as_ref()
+        .is_some_and(|p| matches!(p.request, AuthPrompt::Select { .. }))
 }
 
 fn endpoint_picker(app: &App, p: &EndpointPicker, w: usize, lines: &mut Vec<String>) -> (usize, usize) {
@@ -487,7 +677,11 @@ fn session_cost(app: &App) -> f64 {
 }
 
 fn usage_span(app: &App) -> Option<Span<'static>> {
-    let info = app.usage.info.as_ref().filter(|info| info.model == app.settings.model)?;
+    let info = app
+        .usage
+        .info
+        .as_ref()
+        .filter(|info| Some(&info.model) == app.settings.model.as_ref())?;
     match info.source {
         UsageSource::Openrouter => {
             let credits = info.usage.credits.as_ref()?;
@@ -557,8 +751,8 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         None => Some("no sandbox".to_string()),
     };
     let model = match app.pin_label() {
-        Some(pin) => format!("({pin}) {}", app.settings.model),
-        None => app.settings.model.clone(),
+        Some(pin) => format!("({pin}) {}", app.model_label()),
+        None => app.model_label().to_string(),
     };
     let thinking = app
         .current_model()

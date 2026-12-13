@@ -17,10 +17,19 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-use crate::{AssistantMessage, Daybreak, EndpointRow, ModelInfo, Thinking, UsageInfo};
+use crate::{
+    AssistantMessage, AuthMethod, AuthPrompt, AuthEvent, AuthProvider, Daybreak, EndpointRow,
+    LoginUpdate, ModelInfo, Thinking, UsageInfo,
+};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const EXITED: &str = "pi bridge exited; see the server log";
+
+pub enum LoginEvent {
+    Update(LoginUpdate),
+    Done,
+    Failed(String),
+}
 
 pub enum StreamEvent {
     Partial(AssistantMessage),
@@ -58,6 +67,23 @@ enum Outgoing<'a> {
     Abort {
         id: u64,
     },
+    Providers {
+        id: u64,
+    },
+    Login {
+        id: u64,
+        provider: &'a str,
+        method: AuthMethod,
+    },
+    AuthAnswer {
+        id: u64,
+        prompt: u64,
+        value: &'a str,
+    },
+    Logout {
+        id: u64,
+        provider: &'a str,
+    },
 }
 
 impl Outgoing<'_> {
@@ -77,12 +103,20 @@ enum Incoming {
     Endpoints { id: u64, rows: Vec<EndpointRow> },
     Usage { id: u64, info: Option<UsageInfo> },
     Failed { id: u64, error: String },
+    Providers { id: u64, providers: Vec<AuthProvider> },
+    AuthPrompt { id: u64, prompt: u64, request: AuthPrompt },
+    AuthPromptClosed { id: u64, prompt: u64 },
+    AuthEvent { id: u64, event: AuthEvent },
+    AuthDone { id: u64, models: Vec<ModelInfo> },
 }
 
 enum Reply {
     Stream(mpsc::UnboundedSender<StreamEvent>),
     Endpoints(oneshot::Sender<Result<Vec<EndpointRow>, String>>),
     Usage(oneshot::Sender<Result<Option<UsageInfo>, String>>),
+    Providers(oneshot::Sender<Result<Vec<AuthProvider>, String>>),
+    Login(mpsc::UnboundedSender<LoginEvent>),
+    Logout(oneshot::Sender<Result<(), String>>),
 }
 
 impl Reply {
@@ -95,6 +129,15 @@ impl Reply {
                 let _ = tx.send(Err(error));
             }
             Reply::Usage(tx) => {
+                let _ = tx.send(Err(error));
+            }
+            Reply::Providers(tx) => {
+                let _ = tx.send(Err(error));
+            }
+            Reply::Login(tx) => {
+                let _ = tx.send(LoginEvent::Failed(error));
+            }
+            Reply::Logout(tx) => {
                 let _ = tx.send(Err(error));
             }
         }
@@ -145,6 +188,34 @@ pub struct Stream {
 
 impl Stream {
     pub fn abort(&self) {
+        let _ = self.input.send(Outgoing::Abort { id: self.id }.line());
+    }
+}
+
+pub struct Login {
+    pub events: mpsc::UnboundedReceiver<LoginEvent>,
+    pub control: LoginControl,
+}
+
+#[derive(Clone)]
+pub struct LoginControl {
+    id: u64,
+    input: mpsc::UnboundedSender<String>,
+}
+
+impl LoginControl {
+    pub fn answer(&self, prompt: u64, value: &str) {
+        let _ = self.input.send(
+            Outgoing::AuthAnswer {
+                id: self.id,
+                prompt,
+                value,
+            }
+            .line(),
+        );
+    }
+
+    pub fn cancel(&self) {
         let _ = self.input.send(Outgoing::Abort { id: self.id }.line());
     }
 }
@@ -246,6 +317,43 @@ impl Bridge {
             .await?;
         rx.await.map_err(|_| EXITED.to_string())?
     }
+
+    pub async fn auth_providers(&self) -> Result<Vec<AuthProvider>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Reply::Providers(tx), |id| Outgoing::Providers { id }.line())
+            .await?;
+        rx.await.map_err(|_| EXITED.to_string())?
+    }
+
+    pub async fn login(&self, provider: &str, method: AuthMethod) -> Result<Login, String> {
+        let (tx, events) = mpsc::unbounded_channel();
+        let (id, process) = self
+            .send(Reply::Login(tx), |id| {
+                Outgoing::Login {
+                    id,
+                    provider,
+                    method,
+                }
+                .line()
+            })
+            .await?;
+        Ok(Login {
+            events,
+            control: LoginControl {
+                id,
+                input: process.input,
+            },
+        })
+    }
+
+    pub async fn logout(&self, provider: &str) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.send(Reply::Logout(tx), |id| {
+            Outgoing::Logout { id, provider }.line()
+        })
+        .await?;
+        rx.await.map_err(|_| EXITED.to_string())?
+    }
 }
 
 async fn spawn(
@@ -318,6 +426,22 @@ fn message(value: Value) -> Result<AssistantMessage, String> {
     serde_json::from_value(value).map_err(|e| format!("pi bridge sent an invalid message: {e}"))
 }
 
+fn update_login(pending: &Shared, id: u64, update: LoginUpdate) {
+    if let Some(Reply::Login(tx)) = pending.lock().unwrap().replies.get(&id) {
+        let _ = tx.send(LoginEvent::Update(update));
+    }
+}
+
+fn set_models(models: &watch::Sender<Vec<ModelInfo>>, list: Vec<ModelInfo>) {
+    models.send_if_modified(|current| {
+        let changed = *current != list;
+        if changed {
+            *current = list;
+        }
+        changed
+    });
+}
+
 fn deliver(pending: &Shared, id: u64, event: StreamEvent) {
     let last = !matches!(event, StreamEvent::Partial(_));
     let tx = {
@@ -378,14 +502,34 @@ async fn read_loop(
                     reply.fail(error);
                 }
             }
-            Ok(Incoming::Models { models: list }) => {
-                models.send_if_modified(|current| {
-                    let changed = *current != list;
-                    if changed {
-                        *current = list;
+            Ok(Incoming::Models { models: list }) => set_models(&models, list),
+            Ok(Incoming::Providers { id, providers }) => {
+                if let Some(Reply::Providers(tx)) = take(&pending, id) {
+                    let _ = tx.send(Ok(providers));
+                }
+            }
+            Ok(Incoming::AuthPrompt {
+                id,
+                prompt,
+                request,
+            }) => update_login(&pending, id, LoginUpdate::Prompt { prompt, request }),
+            Ok(Incoming::AuthPromptClosed { id, prompt }) => {
+                update_login(&pending, id, LoginUpdate::PromptClosed { prompt })
+            }
+            Ok(Incoming::AuthEvent { id, event }) => {
+                update_login(&pending, id, LoginUpdate::Event { event })
+            }
+            Ok(Incoming::AuthDone { id, models: list }) => {
+                set_models(&models, list);
+                match take(&pending, id) {
+                    Some(Reply::Login(tx)) => {
+                        let _ = tx.send(LoginEvent::Done);
                     }
-                    changed
-                });
+                    Some(Reply::Logout(tx)) => {
+                        let _ = tx.send(Ok(()));
+                    }
+                    _ => {}
+                }
             }
             Ok(Incoming::Ready { .. } | Incoming::Fatal { .. }) => {}
             Err(e) => eprintln!("pi bridge: invalid output ({e}): {line}"),

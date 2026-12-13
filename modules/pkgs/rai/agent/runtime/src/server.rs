@@ -1,7 +1,12 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
+use rai_ai::{LoginControl, LoginEvent};
 use rai_protocol::{
-    ClientMsg, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg,
+    AuthMethod, ClientMsg, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg,
     write_msg,
 };
 use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode};
@@ -16,6 +21,9 @@ use tokio::{
 use crate::{ConnId, Runtime};
 
 const SEARCH_LIMIT: usize = 500;
+const LOGIN_GONE: &str = "Login is no longer running";
+
+type Logins = Arc<Mutex<HashMap<u64, LoginControl>>>;
 
 pub async fn serve(rt: Runtime, listener: UnixListener, idle_timeout: Duration) {
     let mut conns = JoinSet::new();
@@ -82,7 +90,8 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
     let _ = out.send(ServerMsg::Hello(Hello {
         workspace: rt.workspace().to_string(),
         models: rt.models(),
-        default_model: rt.default_model().to_string(),
+        default_model: rt.default_model(),
+        notices: rt.model_notices(),
         generations: rt.active_generations(),
         pins: rt.pins(),
         queues: rt.queues(),
@@ -109,6 +118,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         })
     };
 
+    let logins = Logins::default();
     let mut reader = BufReader::new(rd);
     let mut buf = String::new();
     loop {
@@ -121,19 +131,99 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
             }
         };
 
+        let id = msg.id;
+        let request = match msg.request {
+            Request::Login { provider, method } => {
+                tokio::spawn(run_login(
+                    rt.clone(),
+                    out.clone(),
+                    logins.clone(),
+                    id,
+                    provider,
+                    method,
+                ));
+                continue;
+            }
+            Request::LoginAnswer {
+                login,
+                prompt,
+                value,
+            } => {
+                let result = match logins.lock().unwrap().get(&login) {
+                    Some(control) => {
+                        control.answer(prompt, &value);
+                        Ok(Response::Ok)
+                    }
+                    None => Err(LOGIN_GONE.to_string()),
+                };
+                let _ = out.send(ServerMsg::Response { id, result });
+                continue;
+            }
+            Request::LoginCancel { login } => {
+                if let Some(control) = logins.lock().unwrap().get(&login) {
+                    control.cancel();
+                }
+                let _ = out.send(ServerMsg::Response {
+                    id,
+                    result: Ok(Response::Ok),
+                });
+                continue;
+            }
+            request => request,
+        };
+
         let rt = rt.clone();
         let out = out.clone();
         tokio::spawn(async move {
-            let result = handle_request(&rt, conn, msg.request).await;
-            let _ = out.send(ServerMsg::Response { id: msg.id, result });
+            let result = handle_request(&rt, conn, request).await;
+            let _ = out.send(ServerMsg::Response { id, result });
         });
     }
 
+    for control in logins.lock().unwrap().values() {
+        control.cancel();
+    }
     events_task.abort();
     rt.disconnect(conn);
     drop(out);
     let _ = events_task.await;
     let _ = writer.await;
+}
+
+async fn run_login(
+    rt: Runtime,
+    out: mpsc::UnboundedSender<ServerMsg>,
+    logins: Logins,
+    id: u64,
+    provider: String,
+    method: AuthMethod,
+) {
+    let result = match rt.bridge().login(&provider, method).await {
+        Err(e) => Err(e),
+        Ok(mut login) => {
+            logins.lock().unwrap().insert(id, login.control.clone());
+            let mut result = Err(LOGIN_GONE.to_string());
+            while let Some(event) = login.events.recv().await {
+                match event {
+                    LoginEvent::Update(update) => {
+                        let event = Event::Login { login: id, update };
+                        let _ = out.send(ServerMsg::Event { event });
+                    }
+                    LoginEvent::Done => {
+                        result = Ok(Response::Models(rt.model_list()));
+                        break;
+                    }
+                    LoginEvent::Failed(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            logins.lock().unwrap().remove(&id);
+            result
+        }
+    };
+    let _ = out.send(ServerMsg::Response { id, result });
 }
 
 fn summaries(nodes: Vec<Node>) -> Vec<NodeSummary> {
@@ -214,6 +304,16 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         Request::Complete { sandbox, prefix } => Ok(Response::Completions(
             rt.complete(conn, &sandbox, &prefix).await?,
         )),
+        Request::AuthProviders => Ok(Response::AuthProviders(
+            rt.bridge().auth_providers().await?,
+        )),
+        Request::Logout { provider } => {
+            rt.bridge().logout(&provider).await?;
+            Ok(Response::Models(rt.model_list()))
+        }
+        Request::Login { .. } | Request::LoginAnswer { .. } | Request::LoginCancel { .. } => {
+            Err(LOGIN_GONE.to_string())
+        }
     }
 }
 

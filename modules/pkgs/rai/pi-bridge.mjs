@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ const OPENAI_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const OPENAI_JWT_CLAIM = "https://api.openai.com/auth";
 const OPENROUTER_CREDITS_URL = "https://openrouter.ai/api/v1/credits";
 const USAGE_FILE = process.env.RAI_USAGE_FILE ?? "/rai/usage.json";
+const DEVICE_FILE = process.env.RAI_DEVICE_FILE ?? "/rai/device.json";
+const CREDENTIALS_TIMEOUT_MS = 15_000;
 const HTTP_TIMEOUT_MS = 20_000;
 const USAGE_MIN_REFRESH_MS = 20_000;
 const USAGE_CACHE_FRESH_MS = 90_000;
@@ -37,11 +40,12 @@ const message = (e) => (e instanceof Error ? e.message : String(e));
 
 let runtime;
 let ModelRuntime;
+let CredentialSynchronizationError;
 let cleanupSessionResources;
 let getSupportedThinkingLevels;
 
 try {
-	({ ModelRuntime } = await import("@earendil-works/pi-coding-agent"));
+	({ ModelRuntime, CredentialSynchronizationError } = await import("@earendil-works/pi-coding-agent"));
 	({ cleanupSessionResources, getSupportedThinkingLevels } = await import("@earendil-works/pi-ai"));
 
 	const dir = join(homedir(), ".pi", "agent");
@@ -459,6 +463,188 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 	}
 }
 
+function deviceId() {
+	let data = {};
+	try {
+		const parsed = JSON.parse(readFileSync(DEVICE_FILE, "utf8"));
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
+	} catch {}
+	if (typeof data.deviceId === "string" && data.deviceId.length > 0) return data.deviceId;
+	data.deviceId = randomUUID();
+	writeFileSync(DEVICE_FILE, `${JSON.stringify(data, null, 2)}\n`);
+	return data.deviceId;
+}
+
+function authStatus(provider) {
+	const status = runtime.getProviderAuthStatus(provider.id);
+	if (status.configured) return runtime.isUsingOAuth(provider.id) ? "oauth" : "api_key";
+	return status.source === "stored" ? "unresolved" : null;
+}
+
+async function providers({ id }) {
+	try {
+		const stored = new Map(
+			(await runtime.listCredentials({ signal: AbortSignal.timeout(CREDENTIALS_TIMEOUT_MS) })).map((c) => [
+				c.providerId,
+				c.type,
+			]),
+		);
+		const rows = runtime
+			.getProviders()
+			.map((provider) => ({
+				id: provider.id,
+				name: provider.name ?? provider.id,
+				oauth: provider.auth.oauth ? (provider.auth.oauth.loginLabel ?? provider.auth.oauth.name) : null,
+				api_key: provider.auth.apiKey?.login ? provider.auth.apiKey.name : null,
+				status: authStatus(provider),
+				stored: stored.get(provider.id) ?? null,
+			}))
+			.filter((p) => p.oauth || p.api_key || p.stored);
+		for (const [providerId, type] of stored) {
+			if (!rows.some((p) => p.id === providerId)) {
+				rows.push({ id: providerId, name: providerId, oauth: null, api_key: null, status: "unresolved", stored: type });
+			}
+		}
+		rows.sort((a, b) => a.name.localeCompare(b.name));
+		send({ type: "providers", id, providers: rows });
+	} catch (e) {
+		send({ type: "failed", id, error: message(e) });
+	}
+}
+
+const prompts = new Map();
+
+function promptPayload(prompt) {
+	switch (prompt.type) {
+		case "select":
+			return {
+				type: "select",
+				message: prompt.message,
+				options: prompt.options.map((o) => ({ id: o.id, label: o.label, description: o.description ?? null })),
+				default: prompt.default ?? null,
+			};
+		case "text":
+		case "secret":
+		case "manual_code":
+			return { type: prompt.type, message: prompt.message, placeholder: prompt.placeholder ?? null };
+		default:
+			return { type: "text", message: prompt.message ?? "", placeholder: null };
+	}
+}
+
+function eventPayload(event) {
+	switch (event.type) {
+		case "auth_url":
+			return { type: "auth_url", url: event.url, instructions: event.instructions ?? null };
+		case "device_code":
+			return { type: "device_code", user_code: event.userCode, verification_uri: event.verificationUri };
+		case "info":
+			return {
+				type: "info",
+				message: event.message,
+				links: (event.links ?? []).map((l) => ({ url: l.url, label: l.label ?? null })),
+			};
+		default:
+			return { type: "progress", message: event.message ?? "" };
+	}
+}
+
+let nextPrompt = 1;
+
+function askPrompt(id, signal, prompt) {
+	return new Promise((resolve, reject) => {
+		const promptId = nextPrompt++;
+		const cleanup = () => {
+			prompts.delete(promptId);
+			signal.removeEventListener("abort", onAbort);
+			prompt.signal?.removeEventListener("abort", onClosed);
+		};
+		const onAbort = () => {
+			cleanup();
+			reject(new Error("Login cancelled"));
+		};
+		const onClosed = () => {
+			cleanup();
+			send({ type: "auth_prompt_closed", id, prompt: promptId });
+			reject(new Error("Login cancelled"));
+		};
+		if (signal.aborted) return onAbort();
+		if (prompt.signal?.aborted) return onClosed();
+		signal.addEventListener("abort", onAbort, { once: true });
+		prompt.signal?.addEventListener("abort", onClosed, { once: true });
+		prompts.set(promptId, {
+			login: id,
+			resolve: (value) => {
+				cleanup();
+				resolve(value);
+			},
+		});
+		send({ type: "auth_prompt", id, prompt: promptId, request: promptPayload(prompt) });
+	});
+}
+
+function answer({ id, prompt, value }) {
+	const pending = prompts.get(prompt);
+	if (pending && pending.login === id) pending.resolve(String(value ?? ""));
+}
+
+async function refreshProvider(providerId) {
+	try {
+		const result = await runtime.refresh({
+			providers: [providerId],
+			signal: AbortSignal.timeout(MODEL_REFRESH_TIMEOUT_MS),
+		});
+		for (const [provider, error] of result.errors) console.error(`pi refresh ${provider}: ${message(error)}`);
+	} catch (e) {
+		console.error(`pi refresh ${providerId}: ${message(e)}`);
+	}
+	send({ type: "models", models: await listModels() });
+}
+
+function syncError(e, done) {
+	return e instanceof CredentialSynchronizationError
+		? `${done}, but local model state could not be synchronized: ${message(e)}`
+		: message(e);
+}
+
+async function login({ id, provider, method }) {
+	const controller = new AbortController();
+	controllers.set(id, controller);
+	const signal = controller.signal;
+	try {
+		await runtime.login(
+			provider,
+			method,
+			{
+				signal,
+				prompt: (prompt) => askPrompt(id, signal, prompt),
+				notify: (event) => send({ type: "auth_event", id, event: eventPayload(event) }),
+			},
+			{ getDeviceId: deviceId },
+		);
+		const models = await listModels();
+		send({ type: "models", models });
+		send({ type: "auth_done", id, models });
+		void refreshProvider(provider);
+	} catch (e) {
+		const error = signal.aborted ? "Login cancelled" : syncError(e, `Logged in to ${provider}`);
+		send({ type: "failed", id, error });
+	} finally {
+		controllers.delete(id);
+	}
+}
+
+async function logout({ id, provider }) {
+	try {
+		await runtime.logout(provider, { signal: AbortSignal.timeout(CREDENTIALS_TIMEOUT_MS) });
+		const models = await listModels();
+		send({ type: "models", models });
+		send({ type: "auth_done", id, models });
+	} catch (e) {
+		send({ type: "failed", id, error: syncError(e, `Logged out of ${provider}`) });
+	}
+}
+
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
 	if (!line.trim()) return;
@@ -481,6 +667,18 @@ input.on("line", (line) => {
 			break;
 		case "usage":
 			void usage(msg);
+			break;
+		case "providers":
+			void providers(msg);
+			break;
+		case "login":
+			void login(msg);
+			break;
+		case "auth_answer":
+			answer(msg);
+			break;
+		case "logout":
+			void logout(msg);
 			break;
 		default:
 			console.error(`pi bridge: unknown request type ${msg.type}`);

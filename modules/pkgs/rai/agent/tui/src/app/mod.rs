@@ -1,5 +1,6 @@
 mod cache;
 mod input;
+mod login;
 mod models;
 mod nav;
 mod prompt;
@@ -12,12 +13,13 @@ use std::{
 
 use rai_protocol::client::{Connection, Incoming};
 use rai_protocol::{
-    Daybreak, Event, Generation, GenerationState, GoalInfo, Hello, ModelInfo, Node, NodeId,
+    AuthMethod, Daybreak, Event, Generation, GenerationState, GoalInfo, Hello, ModelInfo, Node, NodeId,
     NodeKind, NodeStatus, NodeSummary, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
     SandboxMode, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
 };
 
 pub use cache::{Cache, CacheKey};
+pub use login::{AuthMode, LoginFlow, ProviderPicker};
 pub use models::{EndpointPicker, ModelPicker, ModelTarget};
 pub use prompt::PathMenu;
 
@@ -35,7 +37,7 @@ const USAGE_RETRY: Duration = Duration::from_secs(30);
 pub struct Startup {
     pub session: Option<String>,
     pub mode: SandboxMode,
-    pub model: String,
+    pub model: Option<String>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: SubagentModel,
     pub default_goal: Option<String>,
@@ -77,6 +79,10 @@ enum Pending {
     Subagents,
     Goal,
     Complete { word: Word, snap: Snap },
+    AuthProviders { mode: AuthMode, query: String },
+    Login { provider: String, name: String, method: AuthMethod },
+    Logout { name: String, method: AuthMethod },
+    Auth,
 }
 
 pub enum Screen {
@@ -85,6 +91,8 @@ pub enum Screen {
     Search,
     Models(ModelPicker),
     Endpoints(EndpointPicker),
+    Providers(ProviderPicker),
+    Login(LoginFlow),
 }
 
 struct Net {
@@ -104,7 +112,7 @@ pub struct Server {
 }
 
 pub struct Settings {
-    pub model: String,
+    pub model: Option<String>,
     pub thinking: Thinking,
     pub daybreak: Option<Daybreak>,
     last_daybreak: Daybreak,
@@ -512,15 +520,17 @@ impl App {
         );
         self.refresh_pin();
         self.request_usage(true);
-        let model = self.settings.model.clone();
-        self.warn_unpinned(&model, "/or-model");
+        for notice in hello.notices {
+            self.error(notice);
+        }
+        self.check_startup_models();
     }
 
     pub fn on_incoming(&mut self, msg: Incoming) -> Option<String> {
         match msg {
             Incoming::Response { id, result } => {
                 if let Some(pending) = self.net.pending.remove(&id) {
-                    self.on_response(pending, result);
+                    self.on_response(id, pending, result);
                 }
             }
             Incoming::Event(event) => self.on_event(event),
@@ -563,8 +573,26 @@ impl App {
         }
     }
 
-    fn on_response(&mut self, pending: Pending, result: Result<Response, String>) {
+    fn on_response(&mut self, id: u64, pending: Pending, result: Result<Response, String>) {
         match (pending, result) {
+            (Pending::AuthProviders { mode, query }, Ok(Response::AuthProviders(list))) => {
+                self.on_auth_providers(mode, query, list)
+            }
+            (Pending::Login { provider, name, method }, result) => {
+                let result = result.and_then(|r| match r {
+                    Response::Models(list) => Ok(list),
+                    other => Err(format!("Unexpected response from server: {other:?}")),
+                });
+                self.on_login_done(id, provider, name, method, result)
+            }
+            (Pending::Logout { name, method }, result) => {
+                let result = result.and_then(|r| match r {
+                    Response::Models(list) => Ok(list.models),
+                    other => Err(format!("Unexpected response from server: {other:?}")),
+                });
+                self.on_logout_done(name, method, result)
+            }
+            (Pending::Auth, _) => {}
             (Pending::Cache(key, epoch), result) => self.on_cache(key, epoch, result),
             (Pending::Path(id), Ok(Response::Path(nodes))) => {
                 for n in &nodes[fork_context_len(&nodes)..] {
@@ -709,6 +737,7 @@ impl App {
                 }
             }
             Event::ModelsChanged { models } => self.on_models(models),
+            Event::Login { login, update } => self.on_login_update(login, update),
             Event::Resync => {
                 self.cache.clear();
                 self.cache.children(None);
@@ -735,7 +764,7 @@ impl App {
                 self.error(error);
             }
         }
-        if g.model == self.settings.model {
+        if Some(&g.model) == self.settings.model.as_ref() {
             self.request_usage(true);
         }
     }
