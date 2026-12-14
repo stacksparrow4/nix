@@ -1,7 +1,5 @@
 use std::{
-    fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError},
-    io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    fs::{self, File, TryLockError},
     os::unix::net::UnixStream,
     path::PathBuf,
     process::{Command, Stdio},
@@ -21,17 +19,13 @@ use crate::{
     sandbox, signals,
     socket::hold_connection,
     volume::{Access, Kind, Volume},
-    workspace::{self, Workspace},
+    workspace::Workspace,
 };
 
 pub const SUBCOMMAND: &str = "__serve";
 const RESTART_MIN: Duration = Duration::from_secs(1);
 const RESTART_MAX: Duration = Duration::from_secs(30);
 const HEALTHY_RUN: Duration = Duration::from_secs(60);
-const PI_AGENT_DIR: &str = ".pi/agent";
-const AUTH_FILE: &str = "auth.json";
-const MODELS_STORE_FILE: &str = "models-store.json";
-const MODELS_FILE: &str = "models.json";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,53 +126,6 @@ pub fn spawn(workspace: &Workspace, project: &Project) -> Result<UnixStream> {
     })
 }
 
-fn pi_volumes() -> Result<Vec<Volume>> {
-    let dir = workspace::home()?.join(PI_AGENT_DIR);
-    if !dir.exists() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .with_context(|| format!("Failed to create {}", dir.display()))?;
-    }
-
-    let mut volumes = vec![];
-    for file in [AUTH_FILE, MODELS_STORE_FILE] {
-        let path = dir.join(file);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(mut f) => f
-                .write_all(b"{}\n")
-                .with_context(|| format!("Failed to write {}", path.display()))?,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).with_context(|| format!("Failed to create {}", path.display())),
-        }
-        if file == AUTH_FILE {
-            fs::set_permissions(&path, Permissions::from_mode(0o600))
-                .with_context(|| format!("Failed to restrict {}", path.display()))?;
-        }
-        volumes.push(Volume::home(
-            &format!("{PI_AGENT_DIR}/{file}"),
-            Access::Rw,
-            Kind::File,
-        )?);
-    }
-
-    let models = dir.join(MODELS_FILE);
-    if fs::metadata(&models).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        volumes.push(Volume::home(
-            &format!("{PI_AGENT_DIR}/{MODELS_FILE}"),
-            Access::Ro,
-            Kind::File,
-        )?);
-    }
-    Ok(volumes)
-}
-
 pub fn run(plan: &str) -> Result<()> {
     let Plan {
         workspace,
@@ -239,6 +186,18 @@ pub fn run(plan: &str) -> Result<()> {
             Access::Rw,
             Kind::File,
         ),
+        Volume::new(
+            workspace.secret_state_file("auth.json")?,
+            "/rai/auth.json",
+            Access::Rw,
+            Kind::File,
+        ),
+        Volume::new(
+            workspace.state_file("models-store.json")?,
+            "/rai/models-store.json",
+            Access::Rw,
+            Kind::File,
+        ),
         Volume::new(workspace.db_dir(), "/rai/db", Access::Rw, Kind::Dir),
         Volume::new(workspace.run_dir(), "/rai/run", Access::Rw, Kind::Dir),
         Volume::new(
@@ -256,7 +215,14 @@ pub fn run(plan: &str) -> Result<()> {
             Kind::File,
         ));
     }
-    volumes.extend(pi_volumes()?);
+    if let Some(models) = workspace.models_file() {
+        volumes.push(Volume::new(
+            models,
+            "/rai/models.json",
+            Access::Ro,
+            Kind::File,
+        ));
+    }
     if bx.is_some() {
         volumes.push(Volume::home(".config/brave-search", Access::Ro, Kind::Dir)?);
     }

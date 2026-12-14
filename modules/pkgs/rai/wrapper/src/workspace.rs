@@ -1,6 +1,8 @@
 use std::{
     env,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, Permissions},
+    io::{ErrorKind, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -109,6 +111,32 @@ impl Workspace {
                 .with_context(|| format!("Failed to create {}", path.display()))?;
         }
         Ok(path)
+    }
+
+    pub fn secret_state_file(&self, name: &str) -> Result<PathBuf> {
+        let path = self.root.join(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(mut f) => f
+                .write_all(b"{}\n")
+                .with_context(|| format!("Failed to write {}", path.display()))?,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e).with_context(|| format!("Failed to create {}", path.display())),
+        }
+        fs::set_permissions(&path, Permissions::from_mode(0o600))
+            .with_context(|| format!("Failed to restrict {}", path.display()))?;
+        Ok(path)
+    }
+
+    pub fn models_file(&self) -> Option<PathBuf> {
+        let path = self.root.join("models.json");
+        fs::metadata(&path)
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+            .then_some(path)
     }
 
     pub fn db_dir(&self) -> PathBuf {

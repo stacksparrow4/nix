@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const write = process.stdout.write.bind(process.stdout);
@@ -48,11 +46,10 @@ try {
 	({ ModelRuntime, CredentialSynchronizationError } = await import("@earendil-works/pi-coding-agent"));
 	({ cleanupSessionResources, getSupportedThinkingLevels } = await import("@earendil-works/pi-ai"));
 
-	const dir = join(homedir(), ".pi", "agent");
 	runtime = await ModelRuntime.create({
-		authPath: join(dir, "auth.json"),
-		modelsPath: join(dir, "models.json"),
-		modelsStorePath: join(dir, "models-store.json"),
+		authPath: "/rai/auth.json",
+		modelsPath: "/rai/models.json",
+		modelsStorePath: "/rai/models-store.json",
 	});
 	const error = runtime.getError();
 	if (error) console.error(`pi models: ${error}`);
