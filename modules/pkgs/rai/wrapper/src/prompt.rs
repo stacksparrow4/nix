@@ -71,6 +71,7 @@ fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
         "`uv` is available for Python packages",
         "You are in an Alpine container with a read-only /nix volume \
         mounted in. Use apk to install packages.",
+        "Never use `find` on the root directory for performance reasons.",
     ];
 
     if cwd {

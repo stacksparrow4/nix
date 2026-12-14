@@ -11,62 +11,11 @@ const MAX_DIMENSION: u32 = 2000;
 const MAX_ENCODED_BYTES: usize = 4_718_592;
 const JPEG_QUALITY: u8 = 80;
 const FALLBACK_JPEG_QUALITIES: [u8; 4] = [85, 70, 55, 40];
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 pub struct Processed {
     pub mime_type: String,
     pub data: String,
     pub note: Option<String>,
-}
-
-fn mime(format: ImageFormat) -> &'static str {
-    match format {
-        ImageFormat::Png => "image/png",
-        ImageFormat::Jpeg => "image/jpeg",
-        ImageFormat::Gif => "image/gif",
-        ImageFormat::WebP => "image/webp",
-        _ => "image/bmp",
-    }
-}
-
-fn read_u32_be(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
-fn is_animated_png(bytes: &[u8]) -> bool {
-    let mut offset = PNG_SIGNATURE.len();
-    while let Some(len) = read_u32_be(bytes, offset) {
-        match bytes.get(offset + 4..offset + 8) {
-            Some(b"acTL") => return true,
-            Some(b"IDAT") | None => return false,
-            _ => {}
-        }
-        offset = match offset.checked_add(12 + len as usize) {
-            Some(next) => next,
-            None => return false,
-        };
-    }
-    false
-}
-
-fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return (bytes.get(3) != Some(&0xf7)).then_some(ImageFormat::Jpeg);
-    }
-    if bytes.starts_with(PNG_SIGNATURE) {
-        let valid = bytes.get(12..16) == Some(b"IHDR");
-        return (valid && !is_animated_png(bytes)).then_some(ImageFormat::Png);
-    }
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        return Some(ImageFormat::Gif);
-    }
-    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        return Some(ImageFormat::WebP);
-    }
-    if bytes.starts_with(b"BM") && bytes.len() >= 26 {
-        return Some(ImageFormat::Bmp);
-    }
-    None
 }
 
 fn encoded_len(bytes: usize) -> usize {
@@ -158,16 +107,20 @@ fn shrink(image: &DynamicImage) -> Option<(Vec<u8>, ImageFormat, u32, u32)> {
 
 pub fn process(path: &str) -> Result<Processed, String> {
     let bytes = fs::read(resolve(path)).map_err(|e| format!("Failed to read {path}: {e}"))?;
-    let format = sniff(&bytes)
-        .ok_or_else(|| format!("{path} is not a supported image (png, jpeg, gif, webp, bmp)"))?;
+    let format =
+        image::guess_format(&bytes).map_err(|_| format!("{path} is not a recognised image"))?;
+    let passthrough = matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+    );
 
-    if format != ImageFormat::Bmp && fits(&bytes) {
+    if passthrough && fits(&bytes) {
         let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
             .into_dimensions()
             .map_err(|e| format!("Failed to decode image: {e}"))?;
         if width <= MAX_DIMENSION && height <= MAX_DIMENSION {
             return Ok(Processed {
-                mime_type: mime(format).to_string(),
+                mime_type: format.to_mime_type().to_string(),
                 data: BASE64_STANDARD.encode(&bytes),
                 note: None,
             });
@@ -180,11 +133,11 @@ pub fn process(path: &str) -> Result<Processed, String> {
         .ok_or_else(|| "Image could not be reduced below the size limit".to_string())?;
 
     let mut notes = vec![];
-    if format == ImageFormat::Bmp {
+    if !passthrough {
         notes.push(format!(
             "[Image converted from {} to {}.]",
-            mime(format),
-            mime(out_format)
+            format.to_mime_type(),
+            out_format.to_mime_type()
         ));
     }
     if (width, height) != (original_width, original_height) {
@@ -195,7 +148,7 @@ pub fn process(path: &str) -> Result<Processed, String> {
         ));
     }
     Ok(Processed {
-        mime_type: mime(out_format).to_string(),
+        mime_type: out_format.to_mime_type().to_string(),
         data: BASE64_STANDARD.encode(&out),
         note: (!notes.is_empty()).then(|| notes.join("\n")),
     })
