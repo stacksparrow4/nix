@@ -7,9 +7,9 @@ pub use rai_ai::{
     UsageInfo, UsageSnapshot, UsageSource, UsageWindow, percentiles, routable,
 };
 pub use rai_tree::{
-    BashResult, Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus,
+    BashResult, Body, CACHE_TTL_MS, CacheMiss, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus,
     NodeSummary, SandboxMode, SpawnRef, ToolResult, ToolState, ToolSummary, TurnPayload, UserBash,
-    UserPayload, context_percent, context_used, now_ms, one_line,
+    UserPayload, cache_misses, context_percent, context_used, now_ms, one_line,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};

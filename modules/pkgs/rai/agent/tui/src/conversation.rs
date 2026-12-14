@@ -4,7 +4,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rai_protocol::{Body, Content, Node, NodeId, NodeStatus, StopReason, TurnPayload, UserBash};
+use rai_protocol::{
+    Body, CACHE_TTL_MS, CacheMiss, Content, Node, NodeId, NodeStatus, PiStop, StopReason, TurnPayload,
+    UserBash, cache_misses,
+};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -19,6 +22,9 @@ use crate::{
 };
 
 const BASH_PREVIEW_LINES: usize = 20;
+const CACHE_MISS_MIN_TOKENS: u64 = 20_000;
+const CACHE_MISS_MIN_COST: f64 = 0.1;
+const CACHE_MISS_SHOW_COST: f64 = 0.01;
 
 pub const TASK: &str = "subagent";
 
@@ -177,6 +183,7 @@ impl Conversation {
             }
         };
         push_notices(&mut out, 0, &mut notices);
+        let misses = cache_misses(&self.nodes);
         for (i, node) in self.nodes.iter().enumerate() {
             let lead = !out.is_empty();
             let live = has_running_tool(node)
@@ -206,6 +213,9 @@ impl Conversation {
                         },
                     );
                 }
+            }
+            if let Some(miss) = misses.get(&node.id) {
+                out.extend(cache_miss_lines(node, miss, view.width));
             }
             push_notices(&mut out, i + 1, &mut notices);
         }
@@ -267,6 +277,40 @@ fn reset_marker(width: usize) -> Line<'static> {
         format!("{}{label}{}", "─".repeat(side), "─".repeat(rest)),
         fg(DIM),
     ))
+}
+
+fn cache_miss_lines(node: &Node, miss: &CacheMiss, width: usize) -> Vec<String> {
+    let shown = node.turn().is_some_and(|t| {
+        matches!(
+            t.message.stop_reason,
+            PiStop::Stop | PiStop::Length | PiStop::ToolUse
+        )
+    });
+    if !shown || (miss.missed < CACHE_MISS_MIN_TOKENS && miss.cost < CACHE_MISS_MIN_COST) {
+        return vec![];
+    }
+    let label = if miss.model_changed {
+        "Cache miss after model switch".to_string()
+    } else if miss.idle_ms >= CACHE_TTL_MS {
+        format!("Cache miss after {}m idle", (miss.idle_ms as f64 / 60_000.0).round() as i64)
+    } else {
+        "Cache miss".to_string()
+    };
+    let cost = match miss.cost >= CACHE_MISS_SHOW_COST {
+        true => format!(" (~{})", crate::ui::cost(miss.cost)),
+        false => String::new(),
+    };
+    let text = format!(
+        "{label}: {} tokens re-billed{cost}",
+        crate::ui::tokens(miss.missed)
+    );
+    let mut out = vec![String::new()];
+    for row in wrap_styled(&[Span::styled(text, fg(WARNING))], width.saturating_sub(2)) {
+        let mut spans = vec![Span::raw(" ")];
+        spans.extend(row.spans);
+        out.push(ansi(&Line::from(spans), width));
+    }
+    out
 }
 
 fn render_node(node: &Node, lead: bool, ctx: &Render) -> Vec<Line<'static>> {

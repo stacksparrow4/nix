@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rai_ai::{AssistantMessage, Content, PiStop, StopReason};
 use serde::{Deserialize, Serialize};
@@ -381,6 +381,94 @@ pub fn context_used(path: &[Node]) -> u64 {
 
 pub fn context_percent(used: u64, window: u64) -> Option<f64> {
     (window > 0).then(|| used as f64 * 100.0 / window as f64)
+}
+
+pub const CACHE_TTL_MS: i64 = 5 * 60 * 1000;
+const CACHE_NOISE_FLOOR: u64 = 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheMiss {
+    pub missed: u64,
+    pub cost: f64,
+    pub idle_ms: i64,
+    pub model_changed: bool,
+}
+
+struct PrevRequest {
+    prompt: u64,
+    model: String,
+    timestamp: i64,
+    reported_cache: bool,
+}
+
+fn served_model(message: &AssistantMessage) -> String {
+    let model = message
+        .extra
+        .get("responseModel")
+        .and_then(Value::as_str)
+        .unwrap_or(&message.model);
+    format!("{}/{}", message.provider, model)
+}
+
+fn detect_miss(prev: &PrevRequest, message: &AssistantMessage) -> Option<CacheMiss> {
+    let u = &message.usage;
+    let prompt = u.input + u.cache_read + u.cache_write;
+    if u.cache_read + u.cache_write == 0 && !prev.reported_cache {
+        return None;
+    }
+    let missed = prev.prompt.min(prompt).saturating_sub(u.cache_read);
+    if missed <= CACHE_NOISE_FLOOR {
+        return None;
+    }
+    let paid = u.input + u.cache_write;
+    let paid_rate = match paid {
+        0 => 0.0,
+        n => (u.cost.input + u.cost.cache_write) / n as f64,
+    };
+    let read_rate = match u.cache_read {
+        0 => 0.0,
+        n => u.cost.cache_read / n as f64,
+    };
+    Some(CacheMiss {
+        missed,
+        cost: missed as f64 * (paid_rate - read_rate).max(0.0),
+        idle_ms: (message.timestamp - prev.timestamp).max(0),
+        model_changed: served_model(message) != prev.model,
+    })
+}
+
+pub fn cache_misses(path: &[Node]) -> HashMap<NodeId, CacheMiss> {
+    let mut prev: Option<PrevRequest> = None;
+    let mut misses = HashMap::new();
+    for node in path {
+        if node.is_reset() {
+            prev = None;
+            continue;
+        }
+        let Some(t) = node.turn() else {
+            continue;
+        };
+        let message = &t.message;
+        let u = &message.usage;
+        let prompt = u.input + u.cache_read + u.cache_write;
+        if prompt == 0 {
+            continue;
+        }
+        if let Some(p) = &prev
+            && let Some(miss) = detect_miss(p, message)
+        {
+            misses.insert(node.id.clone(), miss);
+        }
+        let reported_cache =
+            u.cache_read + u.cache_write > 0 || prev.as_ref().is_some_and(|p| p.reported_cache);
+        prev = Some(PrevRequest {
+            prompt,
+            model: served_model(message),
+            timestamp: message.timestamp,
+            reported_cache,
+        });
+    }
+    misses
 }
 
 pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
