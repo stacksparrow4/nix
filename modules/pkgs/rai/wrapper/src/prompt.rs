@@ -82,6 +82,7 @@ fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
     }
 
     guidelines.push("When writing code, never use comments unless explicitly asked.");
+    guidelines.push("Never test the code you wrote unless explicitly asked.");
 
     if role == Role::Main {
         guidelines.push(

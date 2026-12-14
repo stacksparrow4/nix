@@ -20,6 +20,8 @@ use std::{
     time::Duration,
 };
 
+mod imaging;
+
 use base64::prelude::*;
 use rai_tools::{Message, Request};
 use wait_timeout::ChildExt;
@@ -158,6 +160,23 @@ fn wait_job(
     send(writer, msg);
 }
 
+fn read_image(id: u64, path: &str, writer: &Writer) {
+    let msg = match imaging::process(path) {
+        Ok(imaging::Processed {
+            mime_type,
+            data,
+            note,
+        }) => Message::Image {
+            id,
+            mime_type,
+            data,
+            note,
+        },
+        Err(message) => Message::Error { id, message },
+    };
+    send(writer, msg);
+}
+
 fn handle_connection(stream: UnixStream) {
     let writer: Writer = Arc::new(Mutex::new(
         stream.try_clone().expect("Failed to clone connection"),
@@ -175,6 +194,10 @@ fn handle_connection(stream: UnixStream) {
                 command,
                 timeout,
             }) => start_job(id, &command, timeout, &writer, &jobs),
+            Ok(Request::ReadImage { id, path }) => {
+                let writer = writer.clone();
+                thread::spawn(move || read_image(id, &path, &writer));
+            }
             Ok(Request::Abort { id }) => {
                 if let Some(pgid) = jobs.lock().unwrap().remove(&id) {
                     kill_group(pgid);

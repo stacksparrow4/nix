@@ -51,6 +51,8 @@ pub struct ModelInfo {
     pub model: String,
     pub context_window: u64,
     pub thinking_levels: Vec<Thinking>,
+    #[serde(default)]
+    pub images: bool,
 }
 
 impl ModelInfo {

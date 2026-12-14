@@ -1,5 +1,6 @@
 pub mod bash;
 pub mod goal;
+pub mod read_image;
 pub mod task;
 pub mod truncate;
 pub mod web_search;
@@ -100,13 +101,21 @@ pub struct Tools {
     pub bash: bool,
     pub web_search: Option<PathBuf>,
     pub task: bool,
+    pub read_image: bool,
 }
 
 impl Tools {
-    fn definitions(&self, goal: bool) -> Vec<Tool> {
+    fn read_image(&self, model: &ModelInfo) -> bool {
+        self.read_image && model.images
+    }
+
+    fn definitions(&self, goal: bool, model: &ModelInfo) -> Vec<Tool> {
         let mut tools = vec![];
         if self.bash {
             tools.push(bash::tool());
+        }
+        if self.read_image(model) {
+            tools.push(read_image::tool());
         }
         if self.web_search.is_some() {
             tools.push(web_search::tool());
@@ -179,15 +188,20 @@ fn build_messages(path: &[Node]) -> Vec<Value> {
                 }
                 messages.push(json!(t.message));
                 for call in t.message.tool_calls() {
-                    let (content, is_error) = match t.tool_results.get(&call.id) {
+                    let result = t.tool_results.get(&call.id);
+                    let (text, is_error) = match result {
                         Some(r) => (r.content.as_str(), r.is_error),
                         None => (ABORTED_RESULT, true),
                     };
+                    let mut content = vec![json!({"type": "text", "text": text})];
+                    content.extend(result.into_iter().flat_map(|r| &r.images).map(|image| {
+                        json!({"type": "image", "data": image.data, "mimeType": image.mime_type})
+                    }));
                     messages.push(json!({
                         "role": "toolResult",
                         "toolCallId": call.id,
                         "toolName": call.name,
-                        "content": [{"type": "text", "text": content}],
+                        "content": content,
                         "isError": is_error,
                         "timestamp": node.created_at,
                     }));
@@ -252,7 +266,7 @@ impl Agent {
             let context = json!({
                 "systemPrompt": system_prompt,
                 "messages": build_messages(&path),
-                "tools": self.tools.definitions(host.goal_tool()),
+                "tools": self.tools.definitions(host.goal_tool(), &model.model),
             });
 
             let mut node = Node {
@@ -462,12 +476,16 @@ impl Agent {
         let RunContext {
             host,
             sandbox,
+            model,
             cancel,
             ..
         } = *ctx;
         let args = &call.arguments;
         match call.name.as_str() {
             bash::NAME if self.tools.bash => bash::run(sandbox, args, cancel).await,
+            read_image::NAME if self.tools.read_image(&model.model) => {
+                read_image::run(sandbox, args, cancel).await
+            }
             web_search::NAME if let Some(bx) = &self.tools.web_search => {
                 web_search::run(bx, args, cancel).await
             }

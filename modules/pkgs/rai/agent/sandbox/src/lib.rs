@@ -41,6 +41,27 @@ pub struct ExecOutput {
     pub status: ExecStatus,
 }
 
+#[derive(Clone, Debug)]
+pub struct ImageRead {
+    pub mime_type: String,
+    pub data: String,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ImageStatus {
+    Read(ImageRead),
+    Aborted,
+    Error(String),
+    Gone,
+}
+
+enum Received {
+    Message(Message),
+    Aborted,
+    Gone,
+}
+
 #[derive(Default)]
 struct TailBuffer {
     data: Vec<u8>,
@@ -74,6 +95,7 @@ impl TailBuffer {
 #[async_trait]
 pub trait Sandbox: Send + Sync {
     async fn exec(&self, req: ExecRequest, cancel: CancellationToken) -> ExecOutput;
+    async fn read_image(&self, path: String, cancel: CancellationToken) -> ImageStatus;
 }
 
 type Calls = Arc<Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>>;
@@ -148,6 +170,31 @@ impl UnixSocketSandbox {
     pub fn closed(&self) -> CancellationToken {
         self.closed.clone()
     }
+
+    fn register(&self) -> (u64, mpsc::UnboundedReceiver<Message>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.calls.lock().unwrap().insert(id, tx);
+        (id, rx)
+    }
+
+    async fn recv(
+        &self,
+        id: u64,
+        rx: &mut mpsc::UnboundedReceiver<Message>,
+        cancel: &CancellationToken,
+    ) -> Received {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                self.calls.lock().unwrap().remove(&id);
+                let _ = self.out.send(Request::Abort { id });
+                Received::Aborted
+            }
+            msg = rx.recv() => msg.map_or(Received::Gone, Received::Message),
+            _ = self.closed.cancelled() => Received::Gone,
+        }
+    }
 }
 
 #[async_trait]
@@ -158,9 +205,7 @@ impl Sandbox for UnixSocketSandbox {
             return buf.finish(ExecStatus::Gone);
         }
 
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        self.calls.lock().unwrap().insert(id, tx);
+        let (id, mut rx) = self.register();
         let _ = self.out.send(Request::Exec {
             id,
             command: req.command,
@@ -168,32 +213,66 @@ impl Sandbox for UnixSocketSandbox {
         });
 
         let status = loop {
-            let msg = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    self.calls.lock().unwrap().remove(&id);
-                    let _ = self.out.send(Request::Abort { id });
-                    break ExecStatus::Aborted;
-                }
-                msg = rx.recv() => msg,
-                _ = self.closed.cancelled() => break ExecStatus::Gone,
+            let msg = match self.recv(id, &mut rx, &cancel).await {
+                Received::Message(msg) => msg,
+                Received::Aborted => break ExecStatus::Aborted,
+                Received::Gone => break ExecStatus::Gone,
             };
 
             match msg {
-                None => break ExecStatus::Gone,
-                Some(Message::Output { data, .. }) => {
+                Message::Output { data, .. } => {
                     if let Ok(bytes) = BASE64_STANDARD.decode(data) {
                         buf.push(&bytes);
                     }
                 }
-                Some(Message::Exit { code, .. }) => break ExecStatus::Exited(code),
-                Some(Message::TimedOut { secs, .. }) => break ExecStatus::TimedOut(secs),
-                Some(Message::Aborted { .. }) => break ExecStatus::Aborted,
-                Some(Message::Error { message, .. }) => break ExecStatus::Error(message),
+                Message::Exit { code, .. } => break ExecStatus::Exited(code),
+                Message::TimedOut { secs, .. } => break ExecStatus::TimedOut(secs),
+                Message::Aborted { .. } => break ExecStatus::Aborted,
+                Message::Error { message, .. } => break ExecStatus::Error(message),
+                Message::Image { .. } => {
+                    break ExecStatus::Error("unexpected image reply".to_string());
+                }
             }
         };
 
         buf.finish(status)
+    }
+
+    async fn read_image(&self, path: String, cancel: CancellationToken) -> ImageStatus {
+        if self.closed.is_cancelled() {
+            return ImageStatus::Gone;
+        }
+
+        let (id, mut rx) = self.register();
+        let _ = self.out.send(Request::ReadImage { id, path });
+
+        loop {
+            let msg = match self.recv(id, &mut rx, &cancel).await {
+                Received::Message(msg) => msg,
+                Received::Aborted => return ImageStatus::Aborted,
+                Received::Gone => return ImageStatus::Gone,
+            };
+            match msg {
+                Message::Image {
+                    mime_type,
+                    data,
+                    note,
+                    ..
+                } => {
+                    return ImageStatus::Read(ImageRead {
+                        mime_type,
+                        data,
+                        note,
+                    });
+                }
+                Message::Error { message, .. } => return ImageStatus::Error(message),
+                Message::Aborted { .. } => return ImageStatus::Aborted,
+                Message::Output { .. } => {}
+                Message::Exit { .. } | Message::TimedOut { .. } => {
+                    return ImageStatus::Error("unexpected reply to image read".to_string());
+                }
+            }
+        }
     }
 }
 
@@ -205,5 +284,9 @@ pub struct NullSandbox;
 impl Sandbox for NullSandbox {
     async fn exec(&self, _req: ExecRequest, _cancel: CancellationToken) -> ExecOutput {
         TailBuffer::default().finish(ExecStatus::Error(NO_SANDBOX.to_string()))
+    }
+
+    async fn read_image(&self, _path: String, _cancel: CancellationToken) -> ImageStatus {
+        ImageStatus::Error(NO_SANDBOX.to_string())
     }
 }

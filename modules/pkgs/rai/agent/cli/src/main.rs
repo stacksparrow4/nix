@@ -115,6 +115,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
                 bash: config.bash,
                 web_search: config.web_search,
                 task: config.subagents,
+                read_image: config.bash,
             },
             preferred_model: user.default_model,
             allowed,

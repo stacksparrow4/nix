@@ -11,6 +11,10 @@ pub enum Request {
     Abort {
         id: u64,
     },
+    ReadImage {
+        id: u64,
+        path: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -21,6 +25,12 @@ pub enum Message {
     TimedOut { id: u64, secs: f64 },
     Aborted { id: u64 },
     Error { id: u64, message: String },
+    Image {
+        id: u64,
+        mime_type: String,
+        data: String,
+        note: Option<String>,
+    },
 }
 
 impl Message {
@@ -30,7 +40,8 @@ impl Message {
             | Message::Exit { id, .. }
             | Message::TimedOut { id, .. }
             | Message::Aborted { id }
-            | Message::Error { id, .. } => *id,
+            | Message::Error { id, .. }
+            | Message::Image { id, .. } => *id,
         }
     }
 

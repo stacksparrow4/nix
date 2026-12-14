@@ -491,6 +491,14 @@ fn tool_title(
         }
         return spans;
     }
+    if name == "read_image"
+        && let Some(path) = arguments.get("path").and_then(Value::as_str)
+    {
+        return vec![
+            Span::styled("read_image ", title),
+            Span::styled(sanitize(path), fg(ACCENT)),
+        ];
+    }
     if name == "web_search"
         && let Some(query) = arguments.get("query").and_then(Value::as_str)
     {

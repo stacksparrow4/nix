@@ -95,8 +95,16 @@ impl UserBash {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ToolResult {
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ToolImage>,
     pub is_error: bool,
     #[serde(default)]
     pub duration_ms: Option<u64>,
@@ -108,6 +116,7 @@ impl ToolResult {
     pub fn new(content: impl Into<String>, is_error: bool) -> ToolResult {
         ToolResult {
             content: content.into(),
+            images: vec![],
             is_error,
             duration_ms: None,
             subagent: None,

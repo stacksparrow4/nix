@@ -70,6 +70,7 @@ async function listModels() {
 		model: m.id,
 		context_window: m.contextWindow,
 		thinking_levels: getSupportedThinkingLevels(m),
+		images: m.input.includes("image"),
 	}));
 }
 
