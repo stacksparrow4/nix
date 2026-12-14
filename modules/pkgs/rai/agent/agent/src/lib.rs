@@ -37,6 +37,9 @@ pub trait Host: Send + Sync {
     fn steer_pending(&self) -> bool;
     fn turn_end(&self, node: &Node) -> TurnEnd;
     fn goal_active(&self) -> bool;
+    fn goal_tool(&self) -> bool {
+        self.goal_active()
+    }
     fn goal_complete(&self);
     fn spawner(&self) -> Option<&dyn task::Spawner>;
 }
@@ -249,7 +252,7 @@ impl Agent {
             let context = json!({
                 "systemPrompt": system_prompt,
                 "messages": build_messages(&path),
-                "tools": self.tools.definitions(host.goal_active()),
+                "tools": self.tools.definitions(host.goal_tool()),
             });
 
             let mut node = Node {
@@ -475,6 +478,10 @@ impl Agent {
                 host.goal_complete();
                 (ToolResult::new(goal::RESULT, false), ToolEnd::Done)
             }
+            goal::NAME if host.goal_tool() => (
+                ToolResult::new(goal::SUBAGENT_ERROR, true),
+                ToolEnd::Done,
+            ),
             other => (
                 ToolResult::new(format!("Unknown tool: {other}"), true),
                 ToolEnd::Done,

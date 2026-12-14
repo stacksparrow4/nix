@@ -15,6 +15,7 @@ const TRUNCATED: &str = "\n\n[report truncated]";
 pub(crate) struct SubagentSpawner<'a> {
     pub rt: &'a Runtime,
     pub launch: &'a Launch,
+    pub generation: &'a str,
 }
 
 impl SubagentSpawner<'_> {
@@ -82,6 +83,7 @@ impl Spawner for SubagentSpawner<'_> {
         let host = LocalStore {
             rt: self.rt,
             generation: None,
+            goal_tool: task.fork && self.rt.state().owns_goal(self.generation),
             window: model.model.context_window,
             spawner: None,
         };

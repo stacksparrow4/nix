@@ -739,13 +739,18 @@ impl Runtime {
         let host = LocalStore {
             rt: self,
             generation: Some(&generation.id),
+            goal_tool: false,
             window: launch.main.model.context_window,
             spawner: self
                 .inner
                 .agent
                 .tools
                 .task
-                .then_some(SubagentSpawner { rt: self, launch }),
+                .then_some(SubagentSpawner {
+                    rt: self,
+                    launch,
+                    generation: &generation.id,
+                }),
         };
         let ctx = RunContext {
             host: &host,
@@ -852,6 +857,7 @@ impl Runtime {
 struct LocalStore<'a> {
     rt: &'a Runtime,
     generation: Option<&'a str>,
+    goal_tool: bool,
     window: u64,
     spawner: Option<SubagentSpawner<'a>>,
 }
@@ -891,6 +897,10 @@ impl Host for LocalStore<'_> {
     fn goal_active(&self) -> bool {
         self.generation
             .is_some_and(|g| self.rt.state().owns_goal(g))
+    }
+
+    fn goal_tool(&self) -> bool {
+        self.goal_tool || self.goal_active()
     }
 
     fn goal_complete(&self) {
