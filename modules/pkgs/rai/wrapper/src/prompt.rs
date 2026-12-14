@@ -68,13 +68,9 @@ fn notes_guideline() -> String {
 
 fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
     let mut guidelines = vec![
-        "Avoid recalling information about source available software and \
-        instead answer definitively by cloning the source to /tmp and referring to it",
         "`uv` is available for Python packages",
         "You are in an Alpine container with a read-only /nix volume \
         mounted in. Use apk to install packages.",
-        "Never use `find` on the root directory for performance reasons.",
-        "Perform web searches when you are unsure of current information",
     ];
 
     if cwd {
@@ -86,7 +82,6 @@ fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
     }
 
     guidelines.push("When writing code, never use comments unless explicitly asked.");
-    guidelines.push("Never test the code you wrote unless explicitly asked.");
 
     if role == Role::Main {
         guidelines.push(
