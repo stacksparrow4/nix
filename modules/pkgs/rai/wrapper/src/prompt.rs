@@ -13,10 +13,7 @@ pub fn system_prompt(workspace: &Workspace, role: Role, agents_md: Option<&str>)
     let intro = match (workspace.profile, role) {
         (Profile::Bare, _) => return String::from("You are a technical assistant."),
         (Profile::Search, _) => {
-            return format!(
-                "You are a technical research assistant that searches the web to \
-                provide information.\n\n{date}"
-            );
+            return format!("You are a technical assistant.\n\n{date}");
         }
         (Profile::Standard, Role::Main) => {
             "You are a pragmatic, task-oriented terminal agent. You focus solely on completing \
