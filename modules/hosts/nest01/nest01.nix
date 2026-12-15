@@ -43,7 +43,6 @@
                 sec
                 sec-gui
                 gui
-                pi
                 rai
                 sops
                 ssh
@@ -75,7 +74,7 @@
                 };
 
               sprrw = {
-                ai.pi.models.providers.llama-local = {
+                ai.rai.models.providers.llama-local = {
                   name = "llama.cpp";
                   baseUrl = "http://localhost:8033/v1";
                   api = "openai-completions";
