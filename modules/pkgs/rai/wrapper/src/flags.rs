@@ -1,4 +1,7 @@
-use std::{env, path::PathBuf};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -8,6 +11,7 @@ use crate::{
     daybreak::Daybreak,
     notes::NotesName,
     project_config::{self, GoalLimit, ModelKey, Project, RaiConfig, SubagentModel},
+    volume::Volume,
     workspace::Profile,
 };
 
@@ -68,6 +72,7 @@ pub struct Flags {
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
     pub notes: Option<NotesName>,
+    pub volumes: Vec<Volume>,
     pub project: Project,
 }
 
@@ -132,6 +137,8 @@ impl Flags {
             (None, requested) => requested.clone(),
         };
 
+        let volumes = resolve_volumes(args, &project)?;
+
         Ok(Flags {
             profile,
             mode,
@@ -144,6 +151,7 @@ impl Flags {
                 .filter(|g| !g.trim().is_empty()),
             goal_limit: config.and_then(|c| c.goal_limit),
             notes,
+            volumes,
             project: Project {
                 config: project.map(|(_, config)| config),
                 agents_md,
@@ -156,6 +164,31 @@ fn current_dir() -> Result<PathBuf> {
     env::current_dir()
         .and_then(|p| p.canonicalize())
         .context("Failed to resolve the current directory")
+}
+
+fn resolve_volumes(args: &Args, project: &Option<(PathBuf, RaiConfig)>) -> Result<Vec<Volume>> {
+    let mut volumes = Vec::new();
+
+    if let Some((path, config)) = project
+        && let Some(specs) = &config.volumes
+    {
+        let base = path.parent().unwrap_or(Path::new("/"));
+        for spec in specs {
+            volumes.push(
+                spec.resolve(base)
+                    .with_context(|| format!("Invalid \"volumes\" in {}", path.display()))?,
+            );
+        }
+    }
+
+    if !args.volumes.is_empty() {
+        let base = current_dir()?;
+        for spec in &args.volumes {
+            volumes.push(spec.resolve(&base)?);
+        }
+    }
+
+    Ok(volumes)
 }
 
 fn ensure_allowed(

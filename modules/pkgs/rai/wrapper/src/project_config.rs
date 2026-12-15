@@ -8,7 +8,11 @@ use std::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::{daybreak::Daybreak, notes::NotesName};
+use crate::{
+    daybreak::Daybreak,
+    notes::NotesName,
+    volume::{Volume, VolumeSpec},
+};
 
 pub const CONFIG_FILE: &str = "rai-config.json";
 pub const AGENTS_FILE: &str = "AGENTS.md";
@@ -31,6 +35,7 @@ pub struct RaiConfig {
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
     pub notes: Option<NotesName>,
+    pub volumes: Option<Vec<VolumeSpec>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -186,12 +191,28 @@ pub fn read_agents_md(cwd: &Path) -> Result<Option<String>> {
     Ok(Some(contents).filter(|c| !c.trim().is_empty()))
 }
 
-pub fn save_snapshot(path: &Path, project: &Project) -> Result<()> {
-    fs::write(path, serde_json::to_string(project)?)
-        .with_context(|| format!("Failed to write {}", path.display()))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub project: Project,
+    pub volumes: Vec<Volume>,
 }
 
-pub fn load_snapshot(path: &Path) -> Result<Project> {
+#[derive(Serialize)]
+struct SnapshotRef<'a> {
+    project: &'a Project,
+    volumes: &'a [Volume],
+}
+
+pub fn save_snapshot(path: &Path, project: &Project, volumes: &[Volume]) -> Result<()> {
+    fs::write(
+        path,
+        serde_json::to_string(&SnapshotRef { project, volumes })?,
+    )
+    .with_context(|| format!("Failed to write {}", path.display()))
+}
+
+pub fn load_snapshot(path: &Path) -> Result<Snapshot> {
     read_json(path)
 }
 

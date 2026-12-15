@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{flags::Flags, notes::NotesName};
+use crate::{flags::Flags, notes::NotesName, volume::Volume};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +43,7 @@ pub struct Workspace {
     pub cwd: Option<PathBuf>,
     pub profile: Profile,
     pub notes: Option<NotesName>,
+    pub volumes: Vec<Volume>,
 }
 
 pub fn home() -> Result<PathBuf> {
@@ -71,6 +72,7 @@ impl Workspace {
             cwd: flags.cwd.clone(),
             profile: flags.profile,
             notes: flags.notes.clone(),
+            volumes: flags.volumes.clone(),
         };
 
         let dirs = [
@@ -125,7 +127,9 @@ impl Workspace {
                 .write_all(b"{}\n")
                 .with_context(|| format!("Failed to write {}", path.display()))?,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).with_context(|| format!("Failed to create {}", path.display())),
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to create {}", path.display()));
+            }
         }
         fs::set_permissions(&path, Permissions::from_mode(0o600))
             .with_context(|| format!("Failed to restrict {}", path.display()))?;

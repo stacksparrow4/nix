@@ -73,7 +73,11 @@ fn connect_or_start(workspace: &Workspace, project: &Project) -> Result<UnixStre
 }
 
 fn check_snapshot(workspace: &Workspace, project: &Project) -> Result<()> {
-    if project_config::load_snapshot(&workspace.project_config_snapshot())? != *project {
+    let snapshot = project_config::load_snapshot(&workspace.project_config_snapshot())?;
+    if snapshot.volumes != workspace.volumes {
+        bail!("Volumes changed; exit all rai clients for this workspace to apply them");
+    }
+    if snapshot.project != *project {
         bail!(
             "{} or {} changed; exit all rai clients for this workspace to apply it",
             project_config::CONFIG_FILE,

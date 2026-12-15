@@ -100,7 +100,11 @@ impl SharedSandbox {
 pub fn spawn(workspace: &Workspace, project: &Project) -> Result<UnixStream> {
     let user_config = workspace.user_config();
 
-    project_config::save_snapshot(&workspace.project_config_snapshot(), project)?;
+    project_config::save_snapshot(
+        &workspace.project_config_snapshot(),
+        project,
+        &workspace.volumes,
+    )?;
 
     let socket = workspace.socket();
     let _ = fs::remove_file(&socket);
@@ -141,7 +145,7 @@ pub fn run(plan: &str) -> Result<()> {
 
     signals::install();
 
-    let project = project_config::load_snapshot(&workspace.project_config_snapshot())?;
+    let project = project_config::load_snapshot(&workspace.project_config_snapshot())?.project;
     let bx = match workspace.profile.web_search() {
         true => Some(env_var("SPRRW_RAI_BX")?),
         false => None,

@@ -75,6 +75,15 @@ pub struct Args {
     /// Mount the named notes store at /notes (~/.rai/notes/<NAME>)
     #[arg(short, long, value_name = "NAME", conflicts_with_all = ["search", "bare"])]
     notes: Option<notes::NotesName>,
+
+    /// Mount a host path into the tool sandboxes, as HOST:GUEST:ro|rw (repeatable)
+    #[arg(
+        short = 'v',
+        long = "volume",
+        value_name = "HOST:GUEST:ro|rw",
+        conflicts_with_all = ["search", "bare"]
+    )]
+    volumes: Vec<volume::VolumeSpec>,
 }
 
 #[derive(Subcommand, Debug)]
