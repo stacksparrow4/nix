@@ -1,3 +1,3 @@
-Make rust code actually well designed
-Look into standalone podman (and see if can run docker in docker with privileged)
+jail.nix (would also fix issue with find in /nix)
+Standalone podman
 Fix "argument list too long" on pi-remote
