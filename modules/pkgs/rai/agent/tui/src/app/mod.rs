@@ -417,8 +417,11 @@ impl App {
     }
 
     pub fn busy(&self) -> bool {
-        self.viewed_generation().is_some()
-            || self.chat.conv.nodes.last().is_some_and(|n| n.status.is_running())
+        let running = self.chat.conv.nodes.last().is_some_and(|n| n.status.is_running());
+        match self.chat.conv.spawned_by() {
+            Some(_) => running,
+            None => running || self.viewed_generation().is_some(),
+        }
     }
 
     fn viewed_generation(&self) -> Option<String> {
