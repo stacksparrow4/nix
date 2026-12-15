@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use rai_ai::StopReason;
 use rai_agent::{
     Outcome, RunContext, SANDBOX_GONE, ToolEnd, ToolOutput,
     task::{Spawner, Task},
@@ -11,6 +12,7 @@ use crate::{Launch, LocalStore, Runtime};
 
 const EMPTY_REPORT: &str = "(the subagent finished without a report)";
 const TRUNCATED: &str = "\n\n[report truncated]";
+const LENGTH: &str = "response was truncated before completion (output limit reached)";
 
 pub(crate) struct SubagentSpawner<'a> {
     pub rt: &'a Runtime,
@@ -19,15 +21,16 @@ pub(crate) struct SubagentSpawner<'a> {
 }
 
 impl SubagentSpawner<'_> {
-    async fn report(&self, leaf: String) -> String {
-        self.rt
-            .read(move |s| s.node(&leaf))
-            .await
-            .ok()
-            .flatten()
+    async fn report(&self, leaf: String) -> (String, bool) {
+        let node = self.rt.read(move |s| s.node(&leaf)).await.ok().flatten();
+        let truncated = node
+            .as_ref()
+            .is_some_and(|n| n.stop_reason == Some(StopReason::Length));
+        let report = node
             .and_then(|n| n.turn().map(|t| t.message.text()))
             .filter(|t| !t.trim().is_empty())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        (report, truncated)
     }
 }
 
@@ -102,8 +105,9 @@ impl Spawner for SubagentSpawner<'_> {
         };
         let end = agent.run(ctx, &id).await;
 
-        let report = self.report(end.leaf).await;
+        let (report, truncated) = self.report(end.leaf).await;
         let (content, is_error, tool_end) = match &end.outcome {
+            Outcome::Done if truncated => (failure(LENGTH, &report), true, ToolEnd::Done),
             Outcome::Done if report.is_empty() => (EMPTY_REPORT.to_string(), false, ToolEnd::Done),
             Outcome::Done => (report, false, ToolEnd::Done),
             Outcome::Aborted => ("Subagent aborted".to_string(), true, ToolEnd::Aborted),
