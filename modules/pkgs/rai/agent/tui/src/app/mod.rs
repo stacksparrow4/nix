@@ -15,7 +15,7 @@ use rai_protocol::client::{Connection, Incoming};
 use rai_protocol::{
     AuthMethod, Daybreak, Event, Generation, GenerationState, GoalInfo, Hello, ModelInfo, Node, NodeId,
     NodeKind, NodeStatus, NodeSummary, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
-    SandboxMode, SubagentLimit, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
+    SandboxMode, SandboxState, SubagentLimit, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
 };
 
 pub use cache::{Cache, CacheKey};
@@ -43,6 +43,7 @@ pub struct Startup {
     pub subagent_limit: SubagentLimit,
     pub default_goal: Option<String>,
     pub goal_limit: Option<f64>,
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone)]
@@ -308,13 +309,15 @@ pub struct App {
     keymap: Keymap,
     menus: Menus,
     last_ctrl_c: Option<Instant>,
+    autosubmit: bool,
     pub quit: bool,
     pub yank: Option<String>,
 }
 
 impl App {
     pub fn new(conn: Arc<Connection>, startup: Startup) -> App {
-        App {
+        let autosubmit = startup.prompt.is_some();
+        let mut app = App {
             net: Net {
                 conn,
                 pending: HashMap::new(),
@@ -378,9 +381,25 @@ impl App {
             keymap: Keymap::new(),
             menus: Menus::default(),
             last_ctrl_c: None,
+            autosubmit,
             quit: false,
             yank: None,
+        };
+        if let Some(prompt) = startup.prompt {
+            app.editor.set(&prompt);
         }
+        app
+    }
+
+    fn try_autosubmit(&mut self) {
+        if !self.autosubmit
+            || self.selected_sandbox().is_none_or(|s| s.state != SandboxState::Ready)
+            || !self.chat.conv.is_loaded_for(&self.chat.cursor)
+        {
+            return;
+        }
+        self.autosubmit = false;
+        self.submit(QueueKind::Steer);
     }
 
     fn send(&mut self, request: Request, pending: Pending) {
@@ -651,6 +670,7 @@ impl App {
             (Pending::Attach, Ok(Response::Sandboxes(list))) => {
                 self.server.sandboxes = list;
                 self.pick_default_sandbox();
+                self.try_autosubmit();
             }
             (Pending::Endpoints, Ok(Response::Endpoints(list))) => self.on_endpoints(list),
             (Pending::Usage, Ok(Response::Usage(info))) => self.on_usage(info),

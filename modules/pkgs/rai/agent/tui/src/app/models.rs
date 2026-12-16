@@ -158,6 +158,7 @@ impl App {
             }
         }
         self.pick_default_sandbox();
+        self.try_autosubmit();
         if state == SandboxState::Gone {
             match mode {
                 SandboxMode::Session => self.error("Sandbox gone"),

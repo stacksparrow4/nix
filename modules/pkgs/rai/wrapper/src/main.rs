@@ -84,6 +84,10 @@ pub struct Args {
         conflicts_with_all = ["search", "bare"]
     )]
     volumes: Vec<volume::VolumeSpec>,
+
+    /// Initial prompt to submit on startup
+    #[arg(trailing_var_arg = true, value_name = "PROMPT")]
+    prompt: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]

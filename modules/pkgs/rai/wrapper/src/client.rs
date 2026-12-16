@@ -100,6 +100,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
         default_goal: flags.default_goal.as_deref(),
         goal_limit: flags.goal_limit,
         subagent_limit: flags.subagent_limit,
+        prompt: flags.prompt.as_deref(),
     }
     .write()?;
 

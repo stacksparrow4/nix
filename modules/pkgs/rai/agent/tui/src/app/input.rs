@@ -31,6 +31,7 @@ impl App {
     }
 
     pub fn on_key(&mut self, ev: KeyEvent) {
+        self.autosubmit = false;
         if self.vi_mode().is_some_and(|m| m != ViMode::Insert)
             && self.editor.has_pending()
             && !self.keymap.has_pending()
@@ -51,6 +52,7 @@ impl App {
     }
 
     pub fn on_paste(&mut self, text: String) {
+        self.autosubmit = false;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         match self.screen {
             Screen::Prompt if self.editor.mode() == ViMode::Insert => {

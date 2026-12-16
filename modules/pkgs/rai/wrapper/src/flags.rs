@@ -75,6 +75,7 @@ pub struct Flags {
     pub notes: Option<NotesName>,
     pub volumes: Vec<Volume>,
     pub project: Project,
+    pub prompt: Option<String>,
 }
 
 impl Flags {
@@ -158,6 +159,7 @@ impl Flags {
                 config: project.map(|(_, config)| config),
                 agents_md,
             },
+            prompt: Some(args.prompt.join(" ")).filter(|p| !p.trim().is_empty()),
         })
     }
 }

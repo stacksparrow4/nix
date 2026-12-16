@@ -51,6 +51,7 @@ struct ClientConfig {
     subagent_limit: Option<SubagentLimit>,
     default_goal: Option<String>,
     goal_limit: Option<f64>,
+    prompt: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -149,6 +150,7 @@ async fn client(config: ClientConfig) -> Result<(), String> {
         subagent_limit: config.subagent_limit.unwrap_or_default(),
         default_goal: config.default_goal,
         goal_limit: config.goal_limit,
+        prompt: config.prompt,
     };
     rai_tui::run(conn, hello, incoming, startup).await
 }

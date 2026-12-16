@@ -33,6 +33,7 @@ pub enum AgentConfig<'a> {
         default_goal: Option<&'a str>,
         goal_limit: Option<GoalLimit>,
         subagent_limit: Option<SubagentLimit>,
+        prompt: Option<&'a str>,
     },
 }
 
