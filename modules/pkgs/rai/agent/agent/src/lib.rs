@@ -18,7 +18,8 @@ use rai_ai::{
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
-    ABORTED_RESULT, Body, Node, NodeId, NodeStatus, ToolResult, TurnPayload, new_id, now_ms,
+    ABORTED_RESULT, Body, ForkKind, Node, NodeId, NodeStatus, ToolResult, TurnPayload, UserPayload,
+    new_id, now_ms,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
 const ABORT_GRACE: Duration = Duration::from_secs(10);
 
 pub const SANDBOX_GONE: &str = "sandbox exited";
+const FINALIZE_PROMPT: &str = "You have reached your context limit and must stop working now. Do not call any more tools. Write your final response to the task: report what you found and did, what remains unfinished, and anything the caller needs to continue.";
+const FINALIZE_SKIPPED: &str = "Not executed: context limit reached.";
 
 #[async_trait]
 pub trait Host: Send + Sync {
@@ -74,6 +77,7 @@ pub struct RunEnd {
 pub enum TurnEnd {
     Continue,
     Stop,
+    Finalize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -251,7 +255,13 @@ impl Agent {
             ..
         } = *ctx;
 
-        for _ in 0..self.max_turns {
+        let mut finalize = false;
+        let mut turns = 0;
+        loop {
+            if !finalize && turns == self.max_turns {
+                return Ok(Outcome::TurnLimit(self.max_turns));
+            }
+            turns += 1;
             if cancel.is_cancelled() {
                 return Ok(Outcome::Aborted);
             }
@@ -307,6 +317,18 @@ impl Agent {
                 })
                 .collect();
 
+            if finalize {
+                let t = turn(&mut node);
+                for call in &calls {
+                    t.tool_results
+                        .insert(call.id.clone(), ToolResult::new(FINALIZE_SKIPPED, true));
+                }
+                node.status = NodeStatus::Complete;
+                node.stop_reason = Some(stop);
+                host.update_turn(&node).await?;
+                return Ok(Outcome::Done);
+            }
+
             if calls.is_empty() {
                 node.status = NodeStatus::Complete;
                 node.stop_reason = Some(stop);
@@ -345,11 +367,32 @@ impl Agent {
             node.status = NodeStatus::Complete;
             host.update_turn(&node).await?;
 
-            if host.turn_end(&node) == TurnEnd::Stop || host.steer_pending() {
-                return Ok(Outcome::Done);
+            match host.turn_end(&node) {
+                TurnEnd::Stop => return Ok(Outcome::Done),
+                TurnEnd::Finalize => {
+                    let user = Node {
+                        id: new_id(),
+                        parent_id: Some(leaf.clone()),
+                        body: Body::User(UserPayload {
+                            text: FINALIZE_PROMPT.to_string(),
+                            bash: None,
+                            reset: false,
+                        }),
+                        status: NodeStatus::Complete,
+                        stop_reason: None,
+                        exchange_root_id: node.exchange_root_id.clone(),
+                        fork_kind: Some(ForkKind::Tail),
+                        created_at: now_ms(),
+                        spawned_by: None,
+                    };
+                    host.insert_turn(&user).await?;
+                    *leaf = user.id;
+                    finalize = true;
+                }
+                TurnEnd::Continue if host.steer_pending() => return Ok(Outcome::Done),
+                TurnEnd::Continue => {}
             }
         }
-        Ok(Outcome::TurnLimit(self.max_turns))
     }
 
     async fn stream_turn(

@@ -5,7 +5,7 @@ use std::{
 };
 
 use rai_agent::Tools;
-use rai_ai::{Bridge, Daybreak, SubagentModel};
+use rai_ai::{Bridge, Daybreak, SubagentLimit, SubagentModel};
 use rai_protocol::client::Connection;
 use rai_runtime::{Runtime, RuntimeConfig};
 use rai_tree::SandboxMode;
@@ -48,6 +48,7 @@ struct ClientConfig {
     model: Option<String>,
     daybreak: Option<Daybreak>,
     subagent_model: Option<SubagentModel>,
+    subagent_limit: Option<SubagentLimit>,
     default_goal: Option<String>,
     goal_limit: Option<f64>,
 }
@@ -145,6 +146,7 @@ async fn client(config: ClientConfig) -> Result<(), String> {
         model,
         daybreak: config.daybreak,
         subagent_model,
+        subagent_limit: config.subagent_limit.unwrap_or_default(),
         default_goal: config.default_goal,
         goal_limit: config.goal_limit,
     };

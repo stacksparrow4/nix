@@ -346,7 +346,8 @@ impl Store {
         self.query_nodes(
             &format!(
                 "SELECT {NODE_COLS} FROM nodes n JOIN nodes p
-                   ON (n.parent_id = p.id AND n.kind = 'user') OR n.spawned_by_turn = p.id
+                   ON (n.parent_id = p.id AND n.kind = 'user' AND n.exchange_root_id = n.id)
+                   OR n.spawned_by_turn = p.id
                  WHERE p.exchange_root_id = ?1
                  ORDER BY n.created_at, n.seq"
             ),

@@ -17,14 +17,16 @@ use goal::{Goal, Next};
 use rai_agent::{
     Agent, Host, ModelLaunch, Outcome, RunContext, ToolEnd, Tools, TurnEnd, bash, task::Spawner,
 };
-use rai_ai::{Bridge, Daybreak, EndpointRow, ModelInfo, Pin, Thinking, UsageInfo, routable};
+use rai_ai::{
+    Bridge, Daybreak, EndpointRow, ModelInfo, Pin, SubagentLimit, Thinking, UsageInfo, routable,
+};
 use rai_protocol::{
     Completion, CostChange, Event, LaunchParams, ModelList, QueueKind, Queued, SandboxInfo, Submitted,
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
     Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store,
-    UserBash, UserPayload, new_id, now_ms,
+    UserBash, UserPayload, context_percent, new_id, now_ms,
 };
 use tokio::sync::{Notify, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
@@ -63,6 +65,8 @@ struct Running {
     cancel: CancellationToken,
     queue: VecDeque<Queued>,
     accepting: bool,
+    conn: ConnId,
+    subagent_limit: SubagentLimit,
 }
 
 #[derive(Default)]
@@ -81,11 +85,13 @@ impl State {
 }
 
 struct Launch {
+    conn: ConnId,
     sandbox: Arc<dyn Sandbox>,
     sandbox_id: String,
     mode: SandboxMode,
     main: ModelLaunch,
     subagent: ModelLaunch,
+    subagent_limit: SubagentLimit,
 }
 
 struct NewGen {
@@ -499,11 +505,13 @@ impl Runtime {
         };
         let (sandbox, mode) = self.inner.sandboxes.get(conn, &params.sandbox)?;
         Ok(Launch {
+            conn,
             sandbox,
             sandbox_id: params.sandbox.clone(),
             mode,
             main,
             subagent,
+            subagent_limit: params.subagent_limit,
         })
     }
 
@@ -603,6 +611,8 @@ impl Runtime {
                     cancel: cancel.clone(),
                     queue,
                     accepting: true,
+                    conn: launch.conn,
+                    subagent_limit: launch.subagent_limit,
                 });
             if !running.get().queue.is_empty() {
                 self.publish_queue(&generation.id, running.get());
@@ -741,6 +751,8 @@ impl Runtime {
             generation: Some(&generation.id),
             goal_tool: false,
             window: launch.main.model.context_window,
+            parent: None,
+            finalized: Mutex::new(None),
             spawner: self
                 .inner
                 .agent
@@ -782,7 +794,7 @@ impl Runtime {
         &self,
         mut generation: Generation,
         outcome: Outcome,
-        launch: Launch,
+        mut launch: Launch,
     ) -> Option<(Started, Launch)> {
         let next = self.take_next(&generation.id, &outcome);
         generation.finished_at = Some(now_ms());
@@ -794,6 +806,9 @@ impl Runtime {
         let leaf = generation.leaf_node_id.clone();
 
         if let Some((queued, queue)) = next {
+            if let Some(running) = self.state().gens.get(&generation.id) {
+                launch.subagent_limit = running.subagent_limit;
+            }
             let request = NewGen {
                 fork_kind: Some(ForkKind::Tail),
                 queue,
@@ -859,7 +874,28 @@ struct LocalStore<'a> {
     generation: Option<&'a str>,
     goal_tool: bool,
     window: u64,
+    parent: Option<&'a str>,
+    finalized: Mutex<Option<f64>>,
     spawner: Option<SubagentSpawner<'a>>,
+}
+
+impl LocalStore<'_> {
+    fn subagent_turn_end(&self, node: &Node) -> TurnEnd {
+        let Some(limit) = self.parent.and_then(|p| self.rt.subagent_limit_for(p)) else {
+            return TurnEnd::Continue;
+        };
+        let percent = node
+            .turn()
+            .and_then(|t| t.message.usage())
+            .and_then(|u| context_percent(u.total_tokens, self.window));
+        match percent {
+            Some(p) if p >= limit => {
+                *self.finalized.lock().unwrap() = Some(p);
+                TurnEnd::Finalize
+            }
+            _ => TurnEnd::Continue,
+        }
+    }
 }
 
 #[async_trait]
@@ -890,7 +926,7 @@ impl Host for LocalStore<'_> {
     fn turn_end(&self, node: &Node) -> TurnEnd {
         match self.generation {
             Some(g) => self.rt.goal_turn_end(g, node, self.window),
-            None => TurnEnd::Continue,
+            None => self.subagent_turn_end(node),
         }
     }
 

@@ -251,7 +251,10 @@ impl App {
             };
             root.is_some_and(|r| r.spawned_by.is_some())
         });
-        let subagent_root = subagent && summary.as_ref().is_some_and(|s| s.kind == NodeKind::User);
+        let subagent_root = subagent
+            && summary
+                .as_ref()
+                .is_some_and(|s| s.kind == NodeKind::User && s.exchange_root_id == s.id);
 
         if !self.graph.detailed || subagent_root {
             let Some(last) = self
@@ -276,7 +279,7 @@ impl App {
             return;
         };
         self.remember_return(subagent);
-        if s.kind == NodeKind::User {
+        if s.kind == NodeKind::User && s.exchange_root_id == s.id {
             self.set_cursor(s.parent_id.clone(), false);
             self.editor.take();
             self.send(Request::Node { id: sel }, Pending::EditResend);

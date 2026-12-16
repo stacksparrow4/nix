@@ -243,7 +243,12 @@ impl App {
         let mut body = label_rows(mark, &s.label, fg(TEXT), 2);
         let mut info = vec![];
         if let Some(ex) = &exchange {
-            let turns = ex.chain.len().saturating_sub(1);
+            let turns = ex
+                .chain
+                .iter()
+                .filter_map(|id| self.cache.nodes.get(id))
+                .filter(|n| n.kind == NodeKind::Turn)
+                .count();
             let tools: usize = ex
                 .chain
                 .iter()

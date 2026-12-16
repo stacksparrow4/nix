@@ -7,7 +7,7 @@ use tempfile::{TempDir, tempdir};
 use crate::{
     daybreak::Daybreak,
     flags::Mode,
-    project_config::{GoalLimit, ModelKey, SubagentModel},
+    project_config::{GoalLimit, ModelKey, SubagentLimit, SubagentModel},
 };
 
 #[derive(Serialize)]
@@ -32,6 +32,7 @@ pub enum AgentConfig<'a> {
         subagent_model: Option<&'a SubagentModel>,
         default_goal: Option<&'a str>,
         goal_limit: Option<GoalLimit>,
+        subagent_limit: Option<SubagentLimit>,
     },
 }
 

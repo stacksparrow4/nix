@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use async_trait::async_trait;
 use rai_ai::StopReason;
 use rai_agent::{
@@ -13,6 +15,17 @@ use crate::{Launch, LocalStore, Runtime};
 const EMPTY_REPORT: &str = "(the subagent finished without a report)";
 const TRUNCATED: &str = "\n\n[report truncated]";
 const LENGTH: &str = "response was truncated before completion (output limit reached)";
+const FINALIZED_EMPTY: &str = "(the subagent reached its context limit without writing a report)";
+
+fn finalized_report(percent: f64, report: &str) -> String {
+    let report = match report.is_empty() {
+        true => FINALIZED_EMPTY,
+        false => report,
+    };
+    format!(
+        "[The subagent reached its context limit at {percent:.1}% and was forced to report early.]\n\n{report}"
+    )
+}
 
 pub(crate) struct SubagentSpawner<'a> {
     pub rt: &'a Runtime,
@@ -88,6 +101,8 @@ impl Spawner for SubagentSpawner<'_> {
             generation: None,
             goal_tool: task.fork && self.rt.state().owns_goal(self.generation),
             window: model.model.context_window,
+            parent: Some(self.generation),
+            finalized: Mutex::new(None),
             spawner: None,
         };
         let inner = &self.rt.inner;
@@ -106,13 +121,19 @@ impl Spawner for SubagentSpawner<'_> {
         let end = agent.run(ctx, &id).await;
 
         let (report, truncated) = self.report(end.leaf).await;
-        let (content, is_error, tool_end) = match &end.outcome {
-            Outcome::Done if truncated => (failure(LENGTH, &report), true, ToolEnd::Done),
-            Outcome::Done if report.is_empty() => (EMPTY_REPORT.to_string(), false, ToolEnd::Done),
-            Outcome::Done => (report, false, ToolEnd::Done),
-            Outcome::Aborted => ("Subagent aborted".to_string(), true, ToolEnd::Aborted),
-            Outcome::SandboxGone => (SANDBOX_GONE.to_string(), true, ToolEnd::SandboxGone),
-            other => (
+        let finalized = *host.finalized.lock().unwrap();
+        let (content, is_error, tool_end) = match (&end.outcome, finalized) {
+            (Outcome::Done, _) if truncated => (failure(LENGTH, &report), true, ToolEnd::Done),
+            (Outcome::Done, Some(percent)) => {
+                (finalized_report(percent, &report), false, ToolEnd::Done)
+            }
+            (Outcome::Done, None) if report.is_empty() => {
+                (EMPTY_REPORT.to_string(), false, ToolEnd::Done)
+            }
+            (Outcome::Done, None) => (report, false, ToolEnd::Done),
+            (Outcome::Aborted, _) => ("Subagent aborted".to_string(), true, ToolEnd::Aborted),
+            (Outcome::SandboxGone, _) => (SANDBOX_GONE.to_string(), true, ToolEnd::SandboxGone),
+            (other, _) => (
                 failure(&other.error().unwrap_or_default(), &report),
                 true,
                 ToolEnd::Done,

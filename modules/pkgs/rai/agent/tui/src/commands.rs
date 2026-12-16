@@ -68,6 +68,11 @@ pub const COMMANDS: &[Command] = &[
         Run::Words(App::goal_last_lap),
     ),
     command(
+        "subagent-limit",
+        "Force subagents to report at a context usage percentage (e.g. 50%, off or inherit)",
+        Run::Words(App::set_subagent_limit),
+    ),
+    command(
         "login",
         "Sign in to a provider with an account or API key",
         Run::Rest(App::cmd_login),

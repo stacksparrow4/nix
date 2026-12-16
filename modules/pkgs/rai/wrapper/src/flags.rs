@@ -10,7 +10,7 @@ use crate::{
     Args,
     daybreak::Daybreak,
     notes::NotesName,
-    project_config::{self, GoalLimit, ModelKey, Project, RaiConfig, SubagentModel},
+    project_config::{self, GoalLimit, ModelKey, Project, RaiConfig, SubagentLimit, SubagentModel},
     volume::Volume,
     workspace::Profile,
 };
@@ -71,6 +71,7 @@ pub struct Flags {
     pub subagent_model: Option<SubagentModel>,
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
+    pub subagent_limit: Option<SubagentLimit>,
     pub notes: Option<NotesName>,
     pub volumes: Vec<Volume>,
     pub project: Project,
@@ -150,6 +151,7 @@ impl Flags {
                 .and_then(|c| c.default_goal.clone())
                 .filter(|g| !g.trim().is_empty()),
             goal_limit: config.and_then(|c| c.goal_limit),
+            subagent_limit: config.and_then(|c| c.subagent_limit),
             notes,
             volumes,
             project: Project {

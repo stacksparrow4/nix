@@ -2,9 +2,9 @@ pub mod client;
 
 pub use rai_ai::{
     AssistantMessage, AuthEvent, AuthLink, AuthMethod, AuthOption, AuthPrompt, AuthProvider,
-    AuthState, Content, LoginUpdate, Daybreak, EndpointRow, INHERIT, ModelInfo, OPENROUTER, Pin, PiStop,
-    ROUTING_API, StopReason, SubagentModel, Thinking, TokenUsage, ToolCall, UsageCredits,
-    UsageInfo, UsageSnapshot, UsageSource, UsageWindow, percentiles, routable,
+    AuthState, Content, LoginUpdate, Daybreak, EndpointRow, INHERIT, ModelInfo, OFF, OPENROUTER, Pin, PiStop,
+    ROUTING_API, StopReason, SubagentLimit, SubagentModel, Thinking, TokenUsage, ToolCall, UsageCredits,
+    UsageInfo, UsageSnapshot, UsageSource, UsageWindow, parse_percent, percentiles, routable,
 };
 pub use rai_tree::{
     BashResult, Body, CACHE_TTL_MS, CacheMiss, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus,
@@ -49,6 +49,7 @@ pub enum Request {
     },
     GoalLastLap { value: Option<bool> },
     GoalLimit { limit: Option<f64> },
+    SubagentLimit { limit: SubagentLimit },
     GoalHandover,
     GoalCancel,
     Abort { generation: String },
@@ -78,6 +79,8 @@ pub struct LaunchParams {
     pub daybreak: Option<Daybreak>,
     #[serde(default)]
     pub subagent_model: SubagentModel,
+    #[serde(default)]
+    pub subagent_limit: SubagentLimit,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use std::{borrow::Cow, ops::Range, sync::OnceLock, time::Instant};
 
 use rai_protocol::{AuthEvent, AuthPrompt, AuthState, QueueKind, SandboxState, UsageSource, percentiles};
-use rai_protocol::{SandboxMode, context_percent, context_used, now_ms, one_line};
+use rai_protocol::{SandboxMode, SubagentLimit, context_percent, context_used, now_ms, one_line};
 use ratatui::{
     style::Style,
     text::{Line, Span},
@@ -763,6 +763,10 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .subagent_model
         .key()
         .map(|key| format!("sub:{key}"));
+    let subagent_limit = match app.settings.subagent_limit {
+        SubagentLimit::Inherit => None,
+        limit => Some(format!("sub limit: {}", limit.label())),
+    };
     let viewing = app.chat.conv.spawned_by().map(|_| "subagent (ctrl+g to return)".to_string());
     let right = [
         viewing,
@@ -772,6 +776,7 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         sandbox,
         Some(model),
         subagent,
+        subagent_limit,
         thinking,
     ]
         .into_iter()

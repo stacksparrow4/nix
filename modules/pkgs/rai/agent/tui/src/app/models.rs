@@ -195,6 +195,7 @@ impl App {
             thinking: self.effective_thinking(),
             daybreak: self.settings.daybreak,
             subagent_model: self.settings.subagent_model.clone(),
+            subagent_limit: self.settings.subagent_limit,
         })
     }
 

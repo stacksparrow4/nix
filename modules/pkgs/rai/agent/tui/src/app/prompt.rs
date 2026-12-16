@@ -1,4 +1,6 @@
-use rai_protocol::{Completion, NodeId, QueueKind, Request, SubagentModel};
+use rai_protocol::{
+    Completion, NodeId, QueueKind, Request, SubagentLimit, SubagentModel, parse_percent,
+};
 use ratatui::crossterm::event::KeyEvent;
 
 use super::{App, ModelTarget, Pending, Snap};
@@ -366,13 +368,7 @@ impl App {
                 let limit = match value {
                     "off" => None,
                     value => {
-                        let percent = value
-                            .strip_suffix('%')
-                            .unwrap_or(value)
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|p| *p > 0.0 && *p <= 100.0);
-                        let Some(percent) = percent else {
+                        let Some(percent) = parse_percent(value) else {
                             self.error("Usage: /goal-limit <percent>% | off | now");
                             return;
                         };
@@ -390,6 +386,36 @@ impl App {
                 }
             }
         }
+    }
+
+    pub(crate) fn set_subagent_limit(&mut self, args: &[&str]) {
+        let value = args.join("");
+        if value.is_empty() {
+            self.editor.take();
+            let text = match (self.settings.subagent_limit, self.settings.goal_limit) {
+                (SubagentLimit::Inherit, Some(limit)) => {
+                    format!("Subagent limit: inherit (goal limit: {limit}% during goals)")
+                }
+                (SubagentLimit::Inherit, None) => {
+                    "Subagent limit: inherit (goal limit: off)".to_string()
+                }
+                (limit, _) => format!("Subagent limit: {}", limit.label()),
+            };
+            self.info(text);
+            return;
+        }
+        let Ok(limit) = SubagentLimit::parse(&value) else {
+            self.error("Usage: /subagent-limit <percent>% | off | inherit");
+            return;
+        };
+        self.editor.take();
+        self.settings.subagent_limit = limit;
+        self.send(Request::SubagentLimit { limit }, Pending::Setting);
+        self.info(match limit {
+            SubagentLimit::Inherit => "Subagent limit: inherit the goal limit".to_string(),
+            SubagentLimit::Off => "Subagent limit disabled.".to_string(),
+            SubagentLimit::Percent(percent) => format!("Subagent limit set to {percent}%"),
+        });
     }
 
     pub(crate) fn goal_last_lap(&mut self, args: &[&str]) {

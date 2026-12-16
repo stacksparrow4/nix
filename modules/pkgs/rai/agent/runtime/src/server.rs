@@ -285,6 +285,10 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         ),
         Request::GoalLastLap { value } => rt.goal_last_lap(value).map(|()| Response::Ok),
         Request::GoalLimit { limit } => rt.goal_limit(limit).map(|()| Response::Ok),
+        Request::SubagentLimit { limit } => {
+            rt.subagent_limit(conn, limit);
+            Ok(Response::Ok)
+        }
         Request::GoalHandover => rt.goal_handover().map(|()| Response::Ok),
         Request::GoalCancel => rt.goal_cancel().map(|()| Response::Ok),
         Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),

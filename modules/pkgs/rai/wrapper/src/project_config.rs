@@ -34,6 +34,7 @@ pub struct RaiConfig {
     pub subagent_model: Option<SubagentModel>,
     pub default_goal: Option<String>,
     pub goal_limit: Option<GoalLimit>,
+    pub subagent_limit: Option<SubagentLimit>,
     pub notes: Option<NotesName>,
     pub volumes: Option<Vec<VolumeSpec>>,
 }
@@ -58,6 +59,62 @@ impl TryFrom<f64> for GoalLimit {
 impl From<GoalLimit> for f64 {
     fn from(limit: GoalLimit) -> Self {
         limit.0
+    }
+}
+
+const OFF: &str = "off";
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(try_from = "SubagentLimitValue", into = "String")]
+pub enum SubagentLimit {
+    Inherit,
+    Off,
+    Percent(GoalLimit),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SubagentLimitValue {
+    Percent(f64),
+    Name(String),
+}
+
+impl TryFrom<SubagentLimitValue> for SubagentLimit {
+    type Error = String;
+
+    fn try_from(value: SubagentLimitValue) -> Result<Self, Self::Error> {
+        let invalid = |value: &str| {
+            format!(
+                "Invalid subagent limit '{value}': must be {INHERIT}, {OFF} or a percentage between 0 and 100"
+            )
+        };
+        match value {
+            SubagentLimitValue::Percent(percent) => {
+                GoalLimit::try_from(percent).map(SubagentLimit::Percent)
+            }
+            SubagentLimitValue::Name(name) => match name.as_str() {
+                INHERIT => Ok(SubagentLimit::Inherit),
+                OFF => Ok(SubagentLimit::Off),
+                value => value
+                    .strip_suffix('%')
+                    .unwrap_or(value)
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(|p| GoalLimit::try_from(p).ok())
+                    .map(SubagentLimit::Percent)
+                    .ok_or_else(|| invalid(value)),
+            },
+        }
+    }
+}
+
+impl From<SubagentLimit> for String {
+    fn from(limit: SubagentLimit) -> Self {
+        match limit {
+            SubagentLimit::Inherit => INHERIT.to_string(),
+            SubagentLimit::Off => OFF.to_string(),
+            SubagentLimit::Percent(percent) => f64::from(percent).to_string(),
+        }
     }
 }
 

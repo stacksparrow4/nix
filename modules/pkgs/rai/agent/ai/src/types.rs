@@ -135,3 +135,66 @@ impl From<SubagentModel> for String {
         m.label().to_string()
     }
 }
+
+pub const OFF: &str = "off";
+
+pub fn parse_percent(s: &str) -> Option<f64> {
+    s.strip_suffix('%')
+        .unwrap_or(s)
+        .parse::<f64>()
+        .ok()
+        .filter(|p| *p > 0.0 && *p <= 100.0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum SubagentLimit {
+    #[default]
+    Inherit,
+    Off,
+    Percent(f64),
+}
+
+impl SubagentLimit {
+    pub fn parse(s: &str) -> Result<SubagentLimit, String> {
+        match s {
+            INHERIT => Ok(SubagentLimit::Inherit),
+            OFF => Ok(SubagentLimit::Off),
+            value => parse_percent(value).map(SubagentLimit::Percent).ok_or_else(|| {
+                format!(
+                    "Invalid subagent limit '{s}': must be {INHERIT}, {OFF} or a percentage between 0 and 100"
+                )
+            }),
+        }
+    }
+
+    pub fn resolve(self, inherited: Option<f64>) -> Option<f64> {
+        match self {
+            SubagentLimit::Inherit => inherited,
+            SubagentLimit::Off => None,
+            SubagentLimit::Percent(p) => Some(p),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            SubagentLimit::Inherit => INHERIT.to_string(),
+            SubagentLimit::Off => OFF.to_string(),
+            SubagentLimit::Percent(p) => format!("{p}%"),
+        }
+    }
+}
+
+impl TryFrom<String> for SubagentLimit {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<SubagentLimit, String> {
+        SubagentLimit::parse(&s)
+    }
+}
+
+impl From<SubagentLimit> for String {
+    fn from(l: SubagentLimit) -> String {
+        l.label()
+    }
+}

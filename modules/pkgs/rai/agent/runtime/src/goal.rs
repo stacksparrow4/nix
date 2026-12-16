@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use rai_agent::{Outcome, TurnEnd};
+use rai_ai::SubagentLimit;
 use rai_protocol::{Event, GoalInfo, GoalPhase, QueueKind, Queued, Submitted};
 use rai_tree::{ForkKind, Generation, Node, NodeId, SandboxMode, context_percent};
 use tokio::sync::broadcast::error::RecvError;
@@ -250,6 +251,35 @@ impl Runtime {
             };
             Ok(Some(notice.to_string()))
         })
+    }
+
+    pub(crate) fn subagent_limit_for(&self, generation: &str) -> Option<f64> {
+        let state = self.state();
+        let limit = state
+            .gens
+            .get(generation)
+            .map(|r| r.subagent_limit)
+            .unwrap_or_default();
+        let inherited = state
+            .goal
+            .as_ref()
+            .filter(|g| g.generation.as_deref() == Some(generation))
+            .and_then(|g| g.limit);
+        limit.resolve(inherited)
+    }
+
+    pub fn subagent_limit(&self, conn: ConnId, limit: SubagentLimit) {
+        let mut state = self.state();
+        let State { gens, goal, .. } = &mut *state;
+        let goal_generation = goal.as_mut().and_then(|g| {
+            g.params.subagent_limit = limit;
+            g.generation.clone()
+        });
+        for (id, running) in gens.iter_mut() {
+            if running.conn == conn || goal_generation.as_deref() == Some(id) {
+                running.subagent_limit = limit;
+            }
+        }
     }
 
     pub fn goal_limit(&self, limit: Option<f64>) -> Result<(), String> {

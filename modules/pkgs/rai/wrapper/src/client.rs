@@ -99,6 +99,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
         subagent_model: flags.subagent_model.as_ref(),
         default_goal: flags.default_goal.as_deref(),
         goal_limit: flags.goal_limit,
+        subagent_limit: flags.subagent_limit,
     }
     .write()?;
 

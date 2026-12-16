@@ -15,7 +15,7 @@ use rai_protocol::client::{Connection, Incoming};
 use rai_protocol::{
     AuthMethod, Daybreak, Event, Generation, GenerationState, GoalInfo, Hello, ModelInfo, Node, NodeId,
     NodeKind, NodeStatus, NodeSummary, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
-    SandboxMode, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
+    SandboxMode, SubagentLimit, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
 };
 
 pub use cache::{Cache, CacheKey};
@@ -40,6 +40,7 @@ pub struct Startup {
     pub model: Option<String>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: SubagentModel,
+    pub subagent_limit: SubagentLimit,
     pub default_goal: Option<String>,
     pub goal_limit: Option<f64>,
 }
@@ -78,6 +79,7 @@ enum Pending {
     RefreshPin,
     Subagents,
     Goal,
+    Setting,
     Complete { word: Word, snap: Snap },
     AuthProviders { mode: AuthMode, query: String },
     Login { provider: String, name: String, method: AuthMethod },
@@ -117,6 +119,7 @@ pub struct Settings {
     pub daybreak: Option<Daybreak>,
     last_daybreak: Daybreak,
     pub subagent_model: SubagentModel,
+    pub subagent_limit: SubagentLimit,
     pub sandbox: Option<String>,
     default_mode: SandboxMode,
     pub goal_limit: Option<f64>,
@@ -333,6 +336,7 @@ impl App {
                 daybreak: startup.daybreak,
                 last_daybreak: startup.daybreak.unwrap_or(Daybreak::Blue),
                 subagent_model: startup.subagent_model,
+                subagent_limit: startup.subagent_limit,
                 sandbox: None,
                 default_mode: startup.mode,
                 goal_limit: startup.goal_limit,
