@@ -25,6 +25,7 @@
             php
             ruby
             typst
+            lean4
           ];
         }
       )
