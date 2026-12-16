@@ -325,8 +325,9 @@ impl Agent {
                     return end(host, &mut node, Outcome::Aborted).await;
                 }
 
-                let len = match rest[0].name == task::NAME {
-                    true => rest.iter().take_while(|c| c.name == task::NAME).count(),
+                let parallel = matches!(rest[0].name.as_str(), task::NAME | web_search::NAME);
+                let len = match parallel {
+                    true => rest.iter().take_while(|c| c.name == rest[0].name).count(),
                     false => 1,
                 };
                 let (batch, tail) = rest.split_at(len);
