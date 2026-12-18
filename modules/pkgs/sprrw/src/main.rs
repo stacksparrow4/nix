@@ -1,9 +1,9 @@
 mod config;
 mod flatpak;
 
+use std::iter;
 use std::path::PathBuf;
 use std::process::Command;
-use std::iter;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
@@ -184,12 +184,17 @@ fn build(config: &Config) {
 
 fn update(config: &Config) {
     for update_flake in &config.update_flakes {
-        run_cmd(
-            Command::new("git")
-                .current_dir(update_flake)
-                .args(["restore", "--source=HEAD", "--staged", "--worktree", "flake.lock"]),
-        );
+        run_cmd(Command::new("git").current_dir(update_flake).args([
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--worktree",
+            "flake.lock",
+        ]));
         run_cmd(Command::new("git").current_dir(update_flake).arg("pull"));
+    }
+    flatpak::update(); // Happens after due to user interaction possibly needed for git pull
+    for update_flake in &config.update_flakes {
         run_cmd(
             Command::new("nix")
                 .current_dir(update_flake)
@@ -199,5 +204,4 @@ fn update(config: &Config) {
                 .arg(update_flake),
         );
     }
-    flatpak::update(); // Happens after due to user interaction possibly needed for git pull
 }
