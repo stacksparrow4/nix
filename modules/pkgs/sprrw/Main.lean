@@ -32,6 +32,11 @@ def update : IO Unit := do
     cwd := "/home/sprrw/nixos"
   }
   run {
+    cmd := "git",
+    args := #["add", "-A"],
+    cwd := "/home/sprrw/nixos"
+  }
+  run {
     cmd := "nixos-rebuild",
     args := #["switch", "--sudo", "--flake", "/home/sprrw/nixos", "--option", "warn-dirty", "false", "--show-trace", "--print-build-logs"]
   }
