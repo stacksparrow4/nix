@@ -1,0 +1,7 @@
+name = "sprrw"
+version = "0.1.0"
+defaultTargets = ["sprrw"]
+
+[[lean_exe]]
+name = "sprrw"
+root = "Main"

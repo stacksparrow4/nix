@@ -1,42 +1,11 @@
-{ ... }:
-
 {
   perSystem =
     { pkgs, ... }:
-    let
-      sprrw-unwrapped =
-        (pkgs.callPackage ./_Cargo.nix { }).rootCrate.build;
-
-      notifier = [ pkgs.libnotify ];
-    in
     {
-      packages.sprrw = pkgs.stdenv.mkDerivation {
+      packages.sprrw = pkgs.buildLakePackage {
         pname = "sprrw";
-        inherit (sprrw-unwrapped) version;
-
-        dontUnpack = true;
-
-        nativeBuildInputs = [
-          pkgs.installShellFiles
-          pkgs.makeWrapper
-        ];
-
-        installPhase = ''
-          runHook preInstall
-
-          mkdir -p $out/bin
-          cp ${sprrw-unwrapped}/bin/sprrw $out/bin/sprrw
-
-          wrapProgram $out/bin/sprrw \
-            --prefix PATH : ${pkgs.lib.makeBinPath notifier}
-
-          installShellCompletion --cmd sprrw \
-            --bash <($out/bin/sprrw completions bash) \
-            --zsh <($out/bin/sprrw completions zsh) \
-            --fish <($out/bin/sprrw completions fish)
-
-          runHook postInstall
-        '';
+        version = "0.1.0";
+        src = ./.;
       };
     };
 }
