@@ -2,7 +2,7 @@
   description = "ssparrow NixOS Flake";
 
   inputs = {
-    flake-parts.url = "github:hercules-ci/flake-parts";
+    flake-parts.url = "github:hercules-ci/flake-parts/63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc";
 
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-26.05";
     nixpkgs-unstable.url = "github:nixos/nixpkgs?ref=nixos-unstable";
@@ -15,9 +15,9 @@
       url = "github:stacksparrow4/NixVirt?ref=master";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    nix-flatpak.url = "github:gmodena/nix-flatpak?ref=latest";
+    nix-flatpak.url = "github:gmodena/nix-flatpak/f1f045fc8b35ff59f88982c1752d3f3a42ca6a61";
     pi = {
-      url = "github:earendil-works/pi";
+      url = "github:earendil-works/pi/641a09f973c9d821df4571d0228372fe326bd954";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
     noctalia.url = "github:noctalia-dev/noctalia/cachix";
