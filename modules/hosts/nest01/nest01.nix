@@ -59,6 +59,7 @@
                       audacity
                     ]
                     ++ (with self'.packages; [
+                      archipelago
                       noita-ew
                       llama-server
                     ]);
