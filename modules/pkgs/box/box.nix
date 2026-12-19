@@ -52,6 +52,9 @@
 
               mkdir $out/fonts
 
+              mkdir -p $out/egl
+              ln -s /run/opengl-driver/share/egl/egl_external_platform.d $out/egl/egl_external_platform.d
+
               echo box > $out/hostname
 
               ln -s ${pkgs.tzdata}/share/zoneinfo $out/zoneinfo

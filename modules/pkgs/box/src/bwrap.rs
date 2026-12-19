@@ -37,6 +37,14 @@ fn add_gpu_mounts(bwrap_args: &mut Vec<String>) {
             ]);
         }
     }
+
+    if Path::new("/sys").exists() {
+        bwrap_args.extend([
+            "--ro-bind".to_string(),
+            "/sys".to_string(),
+            "/sys".to_string(),
+        ]);
+    }
 }
 
 pub fn run(args: &Cli, volume_mounts: Vec<Mount>) -> ! {
