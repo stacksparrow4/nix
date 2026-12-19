@@ -10,7 +10,6 @@
       pwnproxy
       reversing
       scanning
-      snmp
       web
       windows
 
