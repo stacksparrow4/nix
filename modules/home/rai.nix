@@ -13,6 +13,7 @@
           type = lib.types.attrsOf lib.types.anything;
           default = {
             defaultModel = "openrouter/deepseek/deepseek-v4.1-flash-1214";
+            defaultHideThinking = true;
           };
         };
 

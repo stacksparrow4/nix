@@ -58,6 +58,7 @@ struct ClientConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct UserConfig {
     default_model: Option<String>,
+    default_hide_thinking: bool,
 }
 
 fn read_user_config() -> Result<UserConfig, String> {
@@ -120,6 +121,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
                 read_image: config.bash,
             },
             preferred_model: user.default_model,
+            default_hide_thinking: user.default_hide_thinking,
             allowed,
         },
         bridge,
@@ -151,6 +153,7 @@ async fn client(config: ClientConfig) -> Result<(), String> {
         default_goal: config.default_goal,
         goal_limit: config.goal_limit,
         prompt: config.prompt,
+        default_hide_thinking: hello.default_hide_thinking,
     };
     rai_tui::run(conn, hello, incoming, startup).await
 }

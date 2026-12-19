@@ -91,6 +91,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         workspace: rt.workspace().to_string(),
         models: rt.models(),
         default_model: rt.default_model(),
+        default_hide_thinking: rt.default_hide_thinking(),
         notices: rt.model_notices(),
         generations: rt.active_generations(),
         pins: rt.pins(),

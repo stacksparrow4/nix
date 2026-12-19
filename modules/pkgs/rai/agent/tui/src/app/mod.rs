@@ -44,6 +44,7 @@ pub struct Startup {
     pub default_goal: Option<String>,
     pub goal_limit: Option<f64>,
     pub prompt: Option<String>,
+    pub default_hide_thinking: bool,
 }
 
 #[derive(Clone)]
@@ -351,7 +352,7 @@ impl App {
                 follow: false,
                 conv: Conversation::default(),
                 expanded: false,
-                show_thinking: true,
+                show_thinking: !startup.default_hide_thinking,
                 tool_started: HashMap::new(),
                 tps_track: None,
                 tps: None,

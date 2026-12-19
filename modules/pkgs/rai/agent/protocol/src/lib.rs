@@ -231,6 +231,8 @@ pub struct Hello {
     pub models: Vec<ModelInfo>,
     pub default_model: Option<String>,
     #[serde(default)]
+    pub default_hide_thinking: bool,
+    #[serde(default)]
     pub notices: Vec<String>,
     pub generations: Vec<Generation>,
     pub pins: std::collections::HashMap<String, Pin>,

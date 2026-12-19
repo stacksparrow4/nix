@@ -57,6 +57,7 @@ pub struct RuntimeConfig {
     pub subagent_system_prompt: String,
     pub tools: Tools,
     pub preferred_model: Option<String>,
+    pub default_hide_thinking: bool,
     pub allowed: Option<Vec<String>>,
 }
 
@@ -140,6 +141,7 @@ struct Inner {
     subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
     preferred_model: Option<String>,
+    default_hide_thinking: bool,
     allowed: Option<Vec<String>>,
     writer: Writer,
     readers: Arc<ReadPool>,
@@ -166,6 +168,7 @@ impl Runtime {
             subagent_system_prompt,
             tools,
             preferred_model,
+            default_hide_thinking,
             allowed,
         } = config;
         let store = Store::open(&db_path)?;
@@ -202,6 +205,7 @@ impl Runtime {
                 subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,
                 preferred_model,
+                default_hide_thinking,
                 allowed,
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
@@ -265,6 +269,10 @@ impl Runtime {
                     .find(|key| available(key))
                     .cloned()
             })
+    }
+
+    pub fn default_hide_thinking(&self) -> bool {
+        self.inner.default_hide_thinking
     }
 
     pub fn default_model(&self) -> Option<String> {
