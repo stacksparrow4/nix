@@ -39,13 +39,13 @@
                 term
                 linux
                 nvim
-                programming
                 sec
                 sec-gui
                 gui
                 rai
                 sops
                 ssh
+                git
               ];
 
               home =
@@ -59,6 +59,7 @@
                       audacity
                     ]
                     ++ (with self'.packages; [
+                      programming
                       archipelago
                       noita-ew
                       llama-server

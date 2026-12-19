@@ -40,34 +40,9 @@
             "${lib.makeBinPath (
               with pkgs;
               [
-                # General
                 self'.packages.yazi
-                # Python
-                basedpyright
-                ruff
-                # Nix
-                nixd
-                nixfmt
-                # C
-                gcc
-                clang-tools
-                # Rust
-                cargo
-                rustc
-                clippy
-                rust-analyzer
-                rustfmt
-                # JS
-                typescript-language-server
-                # Typst
-                tinymist
-                typstyle
-                # Lean
-                lean4
-                # Rocq
-                (coqPackages.coq.withPackages (p: [ p.stdlib ]))
-                # Wayland
                 wl-clipboard
+                self'.packages.programming
               ]
             )}"
           ];
