@@ -29,10 +29,10 @@ def flatpakUpdate : IO Unit := do
     args := #["update"],
   }
 
-def buildFlake (dir : System.FilePath) : IO Unit := do
+def buildFlake (dir : System.FilePath) (extraArgs : List String) : IO Unit := do
   runCmd {
     cmd := "nixos-rebuild",
-    args := #["switch", "--sudo", "--flake", dir.toString, "--option", "warn-dirty", "false", "--show-trace", "--print-build-logs"]
+    args := #["switch", "--sudo", "--flake", dir.toString, "--option", "warn-dirty", "false", "--show-trace", "--print-build-logs"] ++ extraArgs
   }
 
 def updateFlake (dir : System.FilePath) : IO Unit := do
@@ -42,38 +42,40 @@ def updateFlake (dir : System.FilePath) : IO Unit := do
     cwd := dir
   }
 
-structure Nixos where
-  main : System.FilePath
-  aux : List System.FilePath
+inductive Nixos : Type where
+  | simple
+  | nested
 
 def nixosDir : System.FilePath := "/home/sprrw/nixos"
-def nestedNixosDir : System.FilePath := "/home/sprrw/nixos/nix"
+def nestedNixDir : System.FilePath := "/home/sprrw/nixos/nix"
+def nestedMainDir : System.FilePath := "/home/sprrw/nixos/main"
 
 def Nixos.create : IO Nixos := do
   if ← (nixosDir / ".git").isDir then
-    pure {
-      main := nixosDir,
-      aux := []
-    }
+    pure Nixos.simple
   else
-    let subDirs ← nixosDir.readDir
-    let subPaths := subDirs.map (·.path)
-    pure {
-      main := nestedNixosDir,
-      aux := (subPaths.erase nestedNixosDir).toList
-    }
+    pure Nixos.nested
+
+def Nixos.allRepos : Nixos -> List System.FilePath
+  | simple => [nixosDir]
+  | nested => [
+      nestedNixDir,
+      nestedMainDir
+    ]
 
 def Nixos.build (self : Nixos) : IO Unit := do
-  for p in (self.main :: self.aux) do
-    gitAdd p
-  buildFlake self.main
+  for r in self.allRepos do
+    gitAdd r
+  match self with
+  | simple => buildFlake nixosDir []
+  | nested => buildFlake nestedMainDir ["--override-input", "nix", "git+file:///home/sprrw/nixos/nix"]
 
 def Nixos.update (self : Nixos) : IO Unit := do
-  for p in (self.main :: self.aux) do
-    gitPull p
+  for r in self.allRepos do
+    gitPull r
   flatpakUpdate
-  for p in (self.main :: self.aux) do
-    updateFlake p
+  for r in self.allRepos do
+    updateFlake r
   self.build
 
 def main (args : List String) : IO Unit := do
