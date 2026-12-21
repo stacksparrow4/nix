@@ -44,6 +44,7 @@
           lsof
           traceroute
           bubblewrap
+          btop
         ]
         ++ (with self'.packages; [
           ssh
