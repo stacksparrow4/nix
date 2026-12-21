@@ -472,7 +472,11 @@ fn tool_title(
 ) -> Vec<Span<'static>> {
     let title = bold(TOOL_TITLE);
     if task.is_some() {
-        let mut spans = vec![Span::styled("subagent ", title)];
+        let label = match arguments.get("fork").and_then(Value::as_bool) {
+            Some(true) => "subagent (f) ",
+            _ => "subagent (c) ",
+        };
+        let mut spans = vec![Span::styled(label, title)];
         if let Some(prompt) = arguments.get("prompt").and_then(Value::as_str) {
             spans.push(Span::styled(
                 sanitize(prompt.trim()),

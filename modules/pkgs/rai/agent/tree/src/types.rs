@@ -490,8 +490,8 @@ pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
         && let Some(prompt) = arguments.get("prompt").and_then(Value::as_str)
     {
         let label = match arguments.get("fork").and_then(Value::as_bool) {
-            Some(true) => "subagent (fork)",
-            _ => "subagent",
+            Some(true) => "subagent (f)",
+            _ => "subagent (c)",
         };
         return format!("{label} {}", one_line(prompt, max));
     }
