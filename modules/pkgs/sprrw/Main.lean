@@ -71,9 +71,9 @@ def Nixos.build (self : Nixos) : IO Unit := do
   | nested => buildFlake nestedMainDir ["--override-input", "nix", "git+file:///home/sprrw/nixos/nix"]
 
 def Nixos.update (self : Nixos) : IO Unit := do
+  flatpakUpdate
   for r in self.allRepos do
     gitPull r
-  flatpakUpdate
   for r in self.allRepos do
     updateFlake r
   self.build
