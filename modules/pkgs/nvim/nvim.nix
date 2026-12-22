@@ -29,11 +29,6 @@
           + additionalLua;
 
           wrapperArgs = [
-            # Some treesitter parsers need this library
-            "--suffix"
-            "LD_LIBRARY_PATH"
-            ":"
-            "${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
             "--suffix"
             "PATH"
             ":"
