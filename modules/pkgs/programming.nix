@@ -1,5 +1,5 @@
 {
-  perSystem = { pkgs, self', ... }: {
+  perSystem = { pkgs, pkgsUnstable, self', ... }: {
     packages.programming = pkgs.buildEnv {
       name = "programming";
       pathsToLink = [ "/bin" ];
@@ -57,7 +57,7 @@
         php
         ruby
 
-        lean4
+        pkgsUnstable.lean4
         (coqPackages.coq.withPackages (p: [ p.stdlib ]))
       ];
     };
