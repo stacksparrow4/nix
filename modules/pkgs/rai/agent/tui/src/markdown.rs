@@ -78,6 +78,10 @@ fn highlighter() -> &'static Highlighter {
                 item("string", SYNTAX_STRING),
                 item("constant.numeric, constant.language", SYNTAX_NUMBER),
                 item("comment", SYNTAX_COMMENT),
+                item("markup.inserted, punctuation.definition.inserted", SYNTAX_INSERTED),
+                item("markup.deleted, punctuation.definition.deleted", SYNTAX_DELETED),
+                item("meta.diff.header, meta.diff.header punctuation", SYNTAX_DIFF_HEADER),
+                item("meta.diff.range, meta.diff.range punctuation", SYNTAX_DIFF_RANGE),
             ],
         };
         Highlighter {

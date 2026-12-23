@@ -62,6 +62,10 @@ pub const SYNTAX_NUMBER: Color = ORANGE;
 pub const SYNTAX_TYPE: Color = EMERALD;
 pub const SYNTAX_OPERATOR: Color = CRANBERRY;
 pub const SYNTAX_PUNCTUATION: Color = GREY70;
+pub const SYNTAX_INSERTED: Color = GREEN;
+pub const SYNTAX_DELETED: Color = RED;
+pub const SYNTAX_DIFF_HEADER: Color = GREY58;
+pub const SYNTAX_DIFF_RANGE: Color = SKY;
 pub const THINKING_OFF: Color = GREY58;
 pub const BASH_MODE: Color = ORANGE;
 
