@@ -1,0 +1,98 @@
+%YAML 1.2
+---
+name: PowerShell
+file_extensions: [powershell, pwsh, ps1, psm1, psd1]
+scope: source.powershell
+contexts:
+  main:
+    - match: '<#'
+      push: block_comment
+    - match: '#.*'
+      scope: comment.line.powershell
+    - match: '@"'
+      push: here_string_double
+    - match: '@'''
+      push: here_string_single
+    - match: '"'
+      push: string_double
+    - match: ''''
+      push: string_single
+    - match: '(?i)\$(true|false|null)\b'
+      scope: constant.language.powershell
+    - include: variables
+    - match: '(?i)\b(function|filter)\s+([A-Za-z_][A-Za-z0-9_:-]*)'
+      captures:
+        1: keyword.control.powershell
+        2: entity.name.function.powershell
+    - match: '(?i)\b(class|enum)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.control.powershell
+        2: entity.name.type.powershell
+    - match: '\[[A-Za-z_][A-Za-z0-9_.]*(\[\])?\]'
+      scope: support.type.powershell
+    - match: '\b[A-Za-z]+-[A-Za-z][A-Za-z0-9]*\b'
+      scope: support.function.powershell
+    - match: '(?i)(?<![A-Za-z0-9_-])(if|elseif|else|switch|for|foreach|while|do|until|break|continue|return|exit|throw|try|catch|finally|trap|begin|process|end|param|dynamicparam|in|using|data|function|filter|class|enum|static|hidden)\b(?!-)'
+      scope: keyword.control.powershell
+    - match: '(?i)(?<![A-Za-z0-9_])-([ci]?(eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split)|join|is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|f)\b'
+      scope: keyword.operator.powershell
+    - match: '(?<![A-Za-z0-9_])-[A-Za-z][A-Za-z0-9_]*'
+      scope: variable.parameter.powershell
+    - match: '(?i)\b(0x[0-9a-f]+|[0-9]+(\.[0-9]+)?)(kb|mb|gb|tb|pb)?\b'
+      scope: constant.numeric.powershell
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '[A-Za-z_][A-Za-z0-9_]*'
+    - match: '[-+*/%=!|&<>?]+'
+      scope: keyword.operator.powershell
+    - match: '[\[\](){}.,;:@]'
+      scope: punctuation.powershell
+  variables:
+    - match: '\$\{[^}]*\}'
+      scope: variable.other.powershell
+    - match: '\$([A-Za-z_][A-Za-z0-9_]*:)?[A-Za-z_][A-Za-z0-9_]*'
+      scope: variable.other.powershell
+    - match: '\$[$?^]'
+      scope: variable.language.powershell
+  interpolation:
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '\$\('
+      scope: punctuation.section.powershell
+      push: subexpression
+    - include: variables
+  subexpression:
+    - meta_content_scope: meta.interpolation.powershell
+    - match: '\('
+      scope: punctuation.section.powershell
+      push: subexpression
+    - match: '\)'
+      scope: punctuation.section.powershell
+      pop: true
+    - include: main
+  block_comment:
+    - meta_scope: comment.block.powershell
+    - match: '#>'
+      pop: true
+  here_string_double:
+    - meta_scope: string.quoted.double.powershell
+    - match: '^"@'
+      pop: true
+    - include: interpolation
+  here_string_single:
+    - meta_scope: string.quoted.single.powershell
+    - match: '^''@'
+      pop: true
+  string_double:
+    - meta_scope: string.quoted.double.powershell
+    - match: '""'
+      scope: constant.character.escape.powershell
+    - match: '"'
+      pop: true
+    - include: interpolation
+  string_single:
+    - meta_scope: string.quoted.single.powershell
+    - match: ''''''
+      scope: constant.character.escape.powershell
+    - match: ''''
+      pop: true

@@ -1,0 +1,44 @@
+%YAML 1.2
+---
+name: Coq
+file_extensions: [coq, rocq, v]
+scope: source.coq
+contexts:
+  main:
+    - match: '\(\*'
+      push: comment
+    - match: '"'
+      push: string
+    - match: '\b(Theorem|Lemma|Corollary|Proposition|Fact|Remark|Example|Definition|Fixpoint|CoFixpoint|Inductive|CoInductive|Variant|Record|Structure|Class|Instance|Module|Section|Let)\s+(?!Type\b)([A-Za-z_][A-Za-z0-9_'']*)'
+      captures:
+        1: keyword.other.coq
+        2: entity.name.function.coq
+    - match: '\b(Theorem|Lemma|Corollary|Proposition|Fact|Remark|Example|Definition|Fixpoint|CoFixpoint|Inductive|CoInductive|Variant|Record|Structure|Class|Instance|Module|Section|Let|End|Proof|Qed|Defined|Admitted|Abort|Save|Goal|Axiom|Axioms|Parameter|Parameters|Hypothesis|Hypotheses|Variable|Variables|Conjecture|Context|Require|Import|Export|From|Include|Notation|Infix|Reserved|Scope|Open|Close|Delimit|Bind|Coercion|Canonical|Existing|Global|Local|Polymorphic|Monomorphic|Program|Equations|Obligation|Obligations|Next|Ltac|Ltac2|Tactic|Hint|Resolve|Rewrite|Unfold|Constructors|Immediate|Extern|Arguments|Implicit|Generalizable|Set|Unset|Check|Print|Compute|Eval|Search|About|Locate|Extraction|Fail|Time|Opaque|Transparent|Declare|Create|HintDb|Add|Scheme|Combined|Derive)\b(?!'')'
+      scope: keyword.other.coq
+    - match: '\b(forall|exists|exists2|fun|match|with|end|as|in|return|let|if|then|else|fix|cofix|struct|where|at|by|using|for)\b(?!'')'
+      scope: keyword.control.coq
+    - match: '\b(Type|Prop|SProp|nat|bool|list|option|unit|Z|N|Q|R|string)\b(?!'')'
+      scope: support.type.coq
+    - match: '\b(intro|intros|apply|eapply|exact|eexact|refine|assumption|eassumption|rewrite|erewrite|setoid_rewrite|reflexivity|symmetry|transitivity|simpl|cbn|cbv|compute|vm_compute|native_compute|unfold|fold|change|replace|pattern|induction|destruct|edestruct|case|elim|inversion|inversion_clear|injection|discriminate|congruence|constructor|econstructor|split|left|right|eexists|exfalso|contradiction|auto|eauto|tauto|intuition|firstorder|lia|nia|lra|nra|ring|field|omega|subst|clear|rename|revert|generalize|specialize|pose|assert|enough|remember|set|try|repeat|do|first|solve|now|easy|idtac|fail|f_equal|admit|decide|trivial|move|have|suff|wlog|done)\b(?!'')'
+      scope: support.function.coq
+    - match: '\b(true|false|True|False|None|Some|nil|cons|tt|I|O|S)\b(?!'')'
+      scope: constant.language.coq
+    - match: '\b[0-9]+(\.[0-9]+)?\b'
+      scope: constant.numeric.coq
+    - match: '[A-Za-z_][A-Za-z0-9_'']*'
+    - match: ':=|=>|<->|->|<-|<=|>=|<>|/\\|\\/|\|\||&&|\|-|\+\+|::|[-+*/=<>~|&^@%!?]'
+      scope: keyword.operator.coq
+    - match: '[\[\](){}.,;:]'
+      scope: punctuation.coq
+  comment:
+    - meta_scope: comment.block.coq
+    - match: '\(\*'
+      push: comment
+    - match: '\*\)'
+      pop: true
+  string:
+    - meta_scope: string.quoted.double.coq
+    - match: '""'
+      scope: constant.character.escape.coq
+    - match: '"'
+      pop: true

@@ -10,7 +10,7 @@ use syntect::{
     highlighting::{
         Color as SynColor, ScopeSelectors, StyleModifier, Theme, ThemeItem, ThemeSettings,
     },
-    parsing::{SyntaxReference, SyntaxSet},
+    parsing::{SyntaxDefinition, SyntaxReference, SyntaxSet, SyntaxSetBuilder},
     util::LinesWithEndings,
 };
 
@@ -29,8 +29,29 @@ fn syn(c: Color) -> SynColor {
     }
 }
 
-fn highlighter() -> &'static (SyntaxSet, Theme) {
-    static CELL: OnceLock<(SyntaxSet, Theme)> = OnceLock::new();
+struct Highlighter {
+    custom: SyntaxSet,
+    extra: SyntaxSet,
+    theme: Theme,
+}
+
+type Syntax = (&'static SyntaxSet, &'static SyntaxReference);
+
+fn custom_syntaxes() -> SyntaxSet {
+    let mut builder = SyntaxSetBuilder::new();
+    for source in [
+        include_str!("../syntaxes/Coq.sublime-syntax"),
+        include_str!("../syntaxes/PowerShell.sublime-syntax"),
+    ] {
+        builder.add(
+            SyntaxDefinition::load_from_str(source, true, None).expect("valid syntax definition"),
+        );
+    }
+    builder.build()
+}
+
+fn highlighter() -> &'static Highlighter {
+    static CELL: OnceLock<Highlighter> = OnceLock::new();
     CELL.get_or_init(|| {
         let item = |scope: &str, color: Color| ThemeItem {
             scope: ScopeSelectors::from_str(scope).expect("valid scope selector"),
@@ -59,36 +80,64 @@ fn highlighter() -> &'static (SyntaxSet, Theme) {
                 item("comment", SYNTAX_COMMENT),
             ],
         };
-        (SyntaxSet::load_defaults_newlines(), theme)
+        Highlighter {
+            custom: custom_syntaxes(),
+            extra: two_face::syntax::extra_newlines(),
+            theme,
+        }
     })
 }
 
+fn canonical_lang(token: &str) -> &str {
+    match token.to_ascii_lowercase().as_str() {
+        "lean4" => "lean",
+        "csharp" => "cs",
+        "golang" => "go",
+        "shell" | "console" | "shellscript" => "sh",
+        "jsx" => "tsx",
+        "mjs" | "cjs" => "js",
+        "mts" | "cts" => "ts",
+        "jsonc" | "json5" => "json",
+        "postgresql" | "postgres" | "mysql" | "mariadb" => "sql",
+        "docker" | "containerfile" => "dockerfile",
+        "caddy" => "caddyfile",
+        "s" => "asm",
+        "conf" => "ini",
+        _ => token,
+    }
+}
+
+fn find_syntax(token: &str) -> Option<Syntax> {
+    if token.is_empty() {
+        return None;
+    }
+    let token = canonical_lang(token);
+    let highlighter = highlighter();
+    [&highlighter.custom, &highlighter.extra]
+        .into_iter()
+        .find_map(|set| set.find_syntax_by_token(token).map(|syntax| (set, syntax)))
+}
+
 fn highlight(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
-    let (set, _) = highlighter();
-    highlight_with(code, (!lang.is_empty()).then(|| set.find_syntax_by_token(lang)).flatten())
+    highlight_with(code, find_syntax(lang))
 }
 
 pub(crate) fn highlight_file(code: &str, name: &str) -> Vec<Vec<Span<'static>>> {
-    let (set, _) = highlighter();
+    let name = name.rsplit_once('/').map_or(name, |(_, name)| name);
     let ext = name.rsplit_once('.').map_or(name, |(_, ext)| ext);
-    let syntax = set
-        .find_syntax_by_extension(ext)
-        .or_else(|| set.find_syntax_by_extension(name))
-        .or_else(|| set.find_syntax_by_token(ext));
-    highlight_with(code, syntax)
+    highlight_with(code, find_syntax(name).or_else(|| find_syntax(ext)))
 }
 
-fn highlight_with(code: &str, syntax: Option<&SyntaxReference>) -> Vec<Vec<Span<'static>>> {
-    let (set, theme) = highlighter();
+fn highlight_with(code: &str, syntax: Option<Syntax>) -> Vec<Vec<Span<'static>>> {
     let plain = || {
         code.split('\n')
             .map(|l| vec![Span::styled(l.to_string(), fg(MD_CODE_BLOCK))])
             .collect()
     };
-    let Some(syntax) = syntax else {
+    let Some((set, syntax)) = syntax else {
         return plain();
     };
-    let mut h = HighlightLines::new(syntax, theme);
+    let mut h = HighlightLines::new(syntax, &highlighter().theme);
     let mut out = vec![];
     for line in LinesWithEndings::from(code) {
         let Ok(ranges) = h.highlight_line(line, set) else {

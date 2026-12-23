@@ -2493,6 +2493,23 @@ rec {
         ];
 
       };
+      "linked-hash-map" = rec {
+        crateName = "linked-hash-map";
+        version = "0.5.6";
+        edition = "2015";
+        sha256 = "03vpgw7x507g524nx5i1jf5dl8k3kv0fzg8v3ip6qqwbpkqww5q7";
+        libName = "linked_hash_map";
+        authors = [
+          "Stepan Koltsov <stepan.koltsov@gmail.com>"
+          "Andrew Paseltiner <apaseltiner@gmail.com>"
+        ];
+        features = {
+          "heapsize" = [ "dep:heapsize" ];
+          "heapsize_impl" = [ "heapsize" ];
+          "serde" = [ "dep:serde" ];
+          "serde_impl" = [ "serde" ];
+        };
+      };
       "linux-raw-sys" = rec {
         crateName = "linux-raw-sys";
         version = "0.12.1";
@@ -4232,12 +4249,18 @@ rec {
             name = "syntect";
             packageId = "syntect";
             usesDefaultFeatures = false;
-            features = [ "default-syntaxes" "regex-fancy" ];
+            features = [ "parsing" "yaml-load" "regex-fancy" ];
           }
           {
             name = "tokio";
             packageId = "tokio";
             features = [ "rt-multi-thread" "macros" "net" "io-util" "sync" "time" "signal" "process" ];
+          }
+          {
+            name = "two-face";
+            packageId = "two-face";
+            usesDefaultFeatures = false;
+            features = [ "syntect-fancy" ];
           }
           {
             name = "unicode-segmentation";
@@ -5830,6 +5853,11 @@ rec {
             name = "walkdir";
             packageId = "walkdir";
           }
+          {
+            name = "yaml-rust";
+            packageId = "yaml-rust";
+            optional = true;
+          }
         ];
         features = {
           "bincode" = [ "dep:bincode" ];
@@ -5855,7 +5883,7 @@ rec {
           "yaml-load" = [ "yaml-rust" "parsing" ];
           "yaml-rust" = [ "dep:yaml-rust" ];
         };
-        resolvedDefaultFeatures = [ "bincode" "default-syntaxes" "dump-create" "dump-load" "fancy-regex" "flate2" "fnv" "parsing" "regex-fancy" "regex-syntax" ];
+        resolvedDefaultFeatures = [ "bincode" "dump-create" "dump-load" "fancy-regex" "flate2" "fnv" "parsing" "regex-fancy" "regex-syntax" "yaml-load" "yaml-rust" ];
       };
       "termina" = rec {
         crateName = "termina";
@@ -6484,6 +6512,48 @@ rec {
           "tracing" = [ "dep:tracing" ];
         };
         resolvedDefaultFeatures = [ "default" ];
+      };
+      "two-face" = rec {
+        crateName = "two-face";
+        version = "0.5.3+bat-0.27.0";
+        edition = "2021";
+        sha256 = "1d92xff4fcn69b8hdnapmabxg4580nimlcj0xz9k476hj6iynxl4";
+        libName = "two_face";
+        authors = [
+          "Cosmic <CosmicHorrorDev@pm.me>"
+        ];
+        dependencies = [
+          {
+            name = "serde";
+            packageId = "serde";
+          }
+          {
+            name = "serde_derive";
+            packageId = "serde_derive";
+          }
+          {
+            name = "syntect";
+            packageId = "syntect";
+            usesDefaultFeatures = false;
+            features = [ "dump-load" "parsing" ];
+          }
+        ];
+        devDependencies = [
+          {
+            name = "syntect";
+            packageId = "syntect";
+            usesDefaultFeatures = false;
+            features = [ "html" ];
+          }
+        ];
+        features = {
+          "default" = [ "syntect-onig" ];
+          "syntect-default-fancy" = [ "syntect-fancy" "syntect/default-fancy" ];
+          "syntect-default-onig" = [ "syntect-onig" "syntect/default-onig" ];
+          "syntect-fancy" = [ "syntect/regex-fancy" ];
+          "syntect-onig" = [ "syntect/regex-onig" ];
+        };
+        resolvedDefaultFeatures = [ "syntect-fancy" ];
       };
       "typenum" = rec {
         crateName = "typenum";
@@ -7444,6 +7514,23 @@ rec {
           "macros" = [ "dep:wit-bindgen-rust-macro" ];
           "rustc-dep-of-std" = [ "dep:core" "dep:alloc" ];
         };
+      };
+      "yaml-rust" = rec {
+        crateName = "yaml-rust";
+        version = "0.4.5";
+        edition = "2018";
+        sha256 = "118wbqrr4n6wgk5rjjnlrdlahawlxc1bdsx146mwk8f79in97han";
+        libName = "yaml_rust";
+        authors = [
+          "Yuheng Chen <yuhengchen@sensetime.com>"
+        ];
+        dependencies = [
+          {
+            name = "linked-hash-map";
+            packageId = "linked-hash-map";
+          }
+        ];
+
       };
       "zlib-rs" = rec {
         crateName = "zlib-rs";
