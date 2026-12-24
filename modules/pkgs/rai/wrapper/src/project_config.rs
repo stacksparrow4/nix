@@ -14,7 +14,7 @@ use crate::{
     volume::{Volume, VolumeSpec},
 };
 
-pub const CONFIG_FILE: &str = "rai-config.json";
+pub const CONFIG_FILE: &str = "rai-config.yaml";
 pub const AGENTS_FILE: &str = "AGENTS.md";
 
 #[derive(Debug, PartialEq, Default, Deserialize, Serialize)]
@@ -232,7 +232,11 @@ pub fn find(cwd: &Path) -> Result<Option<(PathBuf, RaiConfig)>> {
         return Ok(None);
     };
 
-    let config = read_json(&path)?;
+    let config = serde_saphyr::from_str_with_options(
+        &read(&path)?,
+        serde_saphyr::options! { strict_booleans: true },
+    )
+    .with_context(|| format!("Invalid {}", path.display()))?;
     Ok(Some((path, config)))
 }
 
@@ -242,8 +246,7 @@ pub fn read_agents_md(cwd: &Path) -> Result<Option<String>> {
         return Ok(None);
     }
 
-    let contents =
-        fs::read_to_string(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let contents = read(&path)?;
 
     Ok(Some(contents).filter(|c| !c.trim().is_empty()))
 }
@@ -270,11 +273,9 @@ pub fn save_snapshot(path: &Path, project: &Project, volumes: &[Volume]) -> Resu
 }
 
 pub fn load_snapshot(path: &Path) -> Result<Snapshot> {
-    read_json(path)
+    serde_json::from_str(&read(path)?).with_context(|| format!("Invalid {}", path.display()))
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
-    let contents =
-        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    serde_json::from_str(&contents).with_context(|| format!("Invalid {}", path.display()))
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))
 }
