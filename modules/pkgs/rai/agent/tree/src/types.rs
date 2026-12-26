@@ -8,8 +8,7 @@ pub type NodeId = String;
 
 pub const ABORTED_RESULT: &str = "aborted";
 pub const SUBAGENT_TOOL: &str = "subagent";
-const FORK_SELF_RESULT: &str = "Forked into a subagent.";
-const FORK_SIBLING_RESULT: &str = "Running in a separate subagent.";
+const FORK_RESULT: &str = "Running in a separate subagent.";
 const FORK_PENDING_RESULT: &str = "Not yet run.";
 const ACTIVITY_MAX: usize = 1000;
 
@@ -175,8 +174,7 @@ impl TurnPayload {
             .map_or(calls.len(), |i| pos + i);
         for (i, (id, _)) in calls.into_iter().enumerate().skip(start) {
             let content = match i {
-                i if i == pos => FORK_SELF_RESULT,
-                i if i < end => FORK_SIBLING_RESULT,
+                i if i < end => FORK_RESULT,
                 _ => FORK_PENDING_RESULT,
             };
             self.tool_results.insert(id, ToolResult::new(content, false));

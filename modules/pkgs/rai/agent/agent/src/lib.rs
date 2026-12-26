@@ -155,6 +155,7 @@ pub struct RunContext<'a> {
     pub model: &'a ModelLaunch,
     pub system_prompt: &'a str,
     pub cancel: &'a CancellationToken,
+    pub fork_turn: Option<&'a str>,
 }
 
 struct Call {
@@ -267,6 +268,14 @@ impl Agent {
             };
             let session_id = root.id.clone();
             let exchange_root_id = last.exchange_root_id.clone();
+            let fork_turn = last.spawned_by.is_some().then_some(ctx.fork_turn).flatten();
+            let cache_breakpoint = path
+                .iter()
+                .position(|n| n.spawned_by.is_some())
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| path[i].turn())
+                .and_then(|t| t.message.tool_calls().last())
+                .map(|c| c.id.clone());
 
             let context = json!({
                 "systemPrompt": system_prompt,
@@ -293,7 +302,14 @@ impl Agent {
             *leaf = node.id.clone();
 
             let stop = match self
-                .stream_turn(ctx, context, &session_id, &mut node)
+                .stream_turn(
+                    ctx,
+                    context,
+                    &session_id,
+                    &mut node,
+                    fork_turn,
+                    cache_breakpoint.as_deref(),
+                )
                 .await?
             {
                 StreamEnd::Finished(stop) => stop,
@@ -396,6 +412,8 @@ impl Agent {
         context: Value,
         session_id: &str,
         node: &mut Node,
+        fork_turn: Option<&str>,
+        cache_breakpoint: Option<&str>,
     ) -> Result<StreamEnd, String> {
         let RunContext {
             host,
@@ -413,6 +431,8 @@ impl Agent {
             session_id,
             pin: model.pin.as_deref(),
             daybreak: model.daybreak,
+            fork_turn,
+            cache_breakpoint,
         };
         let mut stream = match bridge.stream(request).await {
             Ok(stream) => stream,

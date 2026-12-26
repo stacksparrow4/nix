@@ -46,6 +46,8 @@ pub struct StreamRequest<'a> {
     pub session_id: &'a str,
     pub pin: Option<&'a str>,
     pub daybreak: Option<Daybreak>,
+    pub fork_turn: Option<&'a str>,
+    pub cache_breakpoint: Option<&'a str>,
 }
 
 #[derive(Serialize)]

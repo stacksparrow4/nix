@@ -764,6 +764,7 @@ impl Runtime {
             model: &launch.main,
             system_prompt: &self.inner.system_prompt,
             cancel: &cancel,
+            fork_turn: None,
         };
         let end = self.inner.agent.run(ctx, &generation.root_user_id).await;
         generation.leaf_node_id = end.leaf;

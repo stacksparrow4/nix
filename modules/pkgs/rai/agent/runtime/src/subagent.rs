@@ -101,6 +101,7 @@ impl Spawner for SubagentSpawner<'_> {
             model,
             system_prompt: &inner.system_prompt,
             cancel: &cancel,
+            fork_turn: Some(task.turn_id),
         };
         let end = inner.subagent.run(ctx, &id).await;
 

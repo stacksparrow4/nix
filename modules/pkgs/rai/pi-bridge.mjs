@@ -82,6 +82,123 @@ void refreshModels().catch((e) => console.error(`pi refresh: ${message(e)}`));
 
 const controllers = new Map();
 const sessions = new Map();
+const gates = new Map();
+
+function claimGate(key) {
+	const existing = gates.get(key);
+	if (existing) return { leader: false, wait: existing.promise };
+	let resolve;
+	const promise = new Promise((r) => {
+		resolve = r;
+	});
+	gates.set(key, { promise, resolve });
+	return { leader: true };
+}
+
+function releaseGate(key) {
+	const gate = gates.get(key);
+	if (!gate) return;
+	gates.delete(key);
+	gate.resolve();
+}
+
+function waitForGate(gate, signal) {
+	if (signal.aborted) return Promise.resolve();
+	return new Promise((resolve) => {
+		let done = false;
+		const finish = () => {
+			if (done) return;
+			done = true;
+			signal.removeEventListener("abort", finish);
+			resolve();
+		};
+		signal.addEventListener("abort", finish, { once: true });
+		gate.then(finish);
+	});
+}
+
+function cacheVisibleOnStart(model) {
+	if (model.api === "anthropic-messages") return true;
+	return model.provider === "openrouter" && String(model.id).startsWith("anthropic/");
+}
+
+function findCacheControl(value) {
+	if (!value || typeof value !== "object") return undefined;
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			const found = findCacheControl(item);
+			if (found) return found;
+		}
+		return undefined;
+	}
+	if (value.cache_control && typeof value.cache_control === "object") return value.cache_control;
+	for (const child of Object.values(value)) {
+		const found = findCacheControl(child);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+function countCacheControl(value) {
+	if (!value || typeof value !== "object") return 0;
+	let count = 0;
+	if (!Array.isArray(value) && value.cache_control && typeof value.cache_control === "object") count++;
+	for (const child of Array.isArray(value) ? value : Object.values(value)) {
+		count += countCacheControl(child);
+	}
+	return count;
+}
+
+function removeLastMessageCacheControl(payload) {
+	const messages = payload.messages;
+	if (!Array.isArray(messages) || messages.length === 0) return false;
+	const content = messages[messages.length - 1]?.content;
+	if (!Array.isArray(content)) return false;
+	for (let i = content.length - 1; i >= 0; i--) {
+		if (content[i]?.cache_control) {
+			delete content[i].cache_control;
+			return true;
+		}
+	}
+	return false;
+}
+
+function applyCacheBreakpoint(payload, toolCallId) {
+	if (!payload || typeof payload !== "object" || !toolCallId) return payload;
+	const cacheControl = findCacheControl(payload);
+	if (!cacheControl) return payload;
+	let count = countCacheControl(payload);
+	if (count >= 4 && removeLastMessageCacheControl(payload)) count--;
+	if (count >= 4) return payload;
+	const messages = payload.messages;
+	if (!Array.isArray(messages)) return payload;
+	for (const message of messages) {
+		if (!message || typeof message !== "object") continue;
+		const content = message.content;
+		if (Array.isArray(content)) {
+			for (const block of content) {
+				if (block?.type === "tool_result" && block.tool_use_id === toolCallId) {
+					if (!block.cache_control) block.cache_control = { ...cacheControl };
+					return payload;
+				}
+			}
+		}
+		if (message.role === "tool" && message.tool_call_id === toolCallId) {
+			if (typeof content === "string") {
+				message.content = [{ type: "text", text: content, cache_control: { ...cacheControl } }];
+			} else if (Array.isArray(content)) {
+				for (let i = content.length - 1; i >= 0; i--) {
+					if (content[i]?.type === "text") {
+						content[i].cache_control = { ...cacheControl };
+						break;
+					}
+				}
+			}
+			return payload;
+		}
+	}
+	return payload;
+}
 
 function useSession(id, delta) {
 	if (!id) return;
@@ -400,7 +517,17 @@ async function usage({ id, model: key }) {
 	send({ type: "usage", id, info });
 }
 
-async function stream({ id, model: key, context, reasoning, sessionId, pin, daybreak }) {
+async function stream({
+	id,
+	model: key,
+	context,
+	reasoning,
+	sessionId,
+	pin,
+	daybreak,
+	forkTurn,
+	cacheBreakpoint,
+}) {
 	const model = findModel(key);
 	if (!model) {
 		send({ type: "failed", id, error: `Unknown model '${key}'` });
@@ -409,6 +536,9 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 
 	const controller = new AbortController();
 	controllers.set(id, controller);
+	const gate = forkTurn ? claimGate(forkTurn) : undefined;
+	const leaderKey = gate?.leader ? forkTurn : undefined;
+	const waitGate = gate && !gate.leader ? gate.wait : undefined;
 	useSession(sessionId, 1);
 
 	let latest;
@@ -427,20 +557,28 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 	if (model.provider === "openrouter") {
 		options.headers = { "x-openrouter-metadata": "enabled" };
 	}
-	if (pin || daybreak) {
-		options.onPayload = (payload) => {
-			if (payload && typeof payload === "object") {
-				if (pin) payload.provider = { only: [pin], allow_fallbacks: false };
-				if (daybreak) payload.access_programs = { cyber: `daybreak_${daybreak}` };
-			}
-			return payload;
-		};
-	}
+	options.onPayload = (payload) => {
+		if (payload && typeof payload === "object") {
+			if (pin) payload.provider = { only: [pin], allow_fallbacks: false };
+			if (daybreak) payload.access_programs = { cyber: `daybreak_${daybreak}` };
+			if (cacheBreakpoint) applyCacheBreakpoint(payload, cacheBreakpoint);
+		}
+		return payload;
+	};
 	const withHint = (error) => (daybreak ? `${error} ${DAYBREAK_HINT}` : error);
 
+	let released = !leaderKey;
+	const release = () => {
+		if (released) return;
+		released = true;
+		releaseGate(leaderKey);
+	};
+	const releaseOnStart = leaderKey ? cacheVisibleOnStart(model) : false;
 	try {
+		if (waitGate) await waitForGate(waitGate, controller.signal);
 		const events = runtime.streamSimple(model, context, options);
 		for await (const event of events) {
+			if (!released && releaseOnStart) release();
 			if (event.partial) {
 				latest = event.partial;
 				timer ??= setTimeout(flush, PARTIAL_INTERVAL_MS);
@@ -448,6 +586,7 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 		}
 		clearTimeout(timer);
 		const result = await events.result();
+		release();
 		if (daybreak && result.stopReason === "error") {
 			result.errorMessage = withHint(result.errorMessage ?? "Request failed.");
 		}
@@ -456,6 +595,7 @@ async function stream({ id, model: key, context, reasoning, sessionId, pin, dayb
 		clearTimeout(timer);
 		send({ type: "failed", id, error: withHint(message(e)) });
 	} finally {
+		if (leaderKey) releaseGate(leaderKey);
 		controllers.delete(id);
 		useSession(sessionId, -1);
 	}
