@@ -56,6 +56,7 @@ pub struct RuntimeConfig {
     pub system_prompt: String,
     pub subagent_system_prompt: String,
     pub tools: Tools,
+    pub manager: bool,
     pub preferred_model: Option<String>,
     pub default_hide_thinking: bool,
     pub allowed: Option<Vec<String>>,
@@ -167,6 +168,7 @@ impl Runtime {
             system_prompt,
             subagent_system_prompt,
             tools,
+            manager,
             preferred_model,
             default_hide_thinking,
             allowed,
@@ -193,14 +195,17 @@ impl Runtime {
                         task: false,
                         ..tools.clone()
                     },
+                    block_direct_tools: false,
                 },
                 forked: Agent {
                     max_turns: SUBAGENT_MAX_TURNS,
                     tools: tools.clone(),
+                    block_direct_tools: false,
                 },
                 agent: Agent {
                     max_turns: MAX_TURNS,
                     tools,
+                    block_direct_tools: manager,
                 },
                 subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,

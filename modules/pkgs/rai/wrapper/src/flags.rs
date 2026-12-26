@@ -84,6 +84,8 @@ impl Flags {
             Profile::Search
         } else if args.bare {
             Profile::Bare
+        } else if args.manager {
+            Profile::Manager
         } else {
             Profile::Standard
         };

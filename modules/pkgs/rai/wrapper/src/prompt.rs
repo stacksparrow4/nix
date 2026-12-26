@@ -19,7 +19,11 @@ pub fn system_prompt(workspace: &Workspace, role: Role, agents_md: Option<&str>)
             "You are a pragmatic, task-oriented terminal agent. You focus solely on completing \
             the user's requests."
         }
-        (Profile::Standard, Role::Subagent) => {
+        (Profile::Manager, Role::Main) => {
+            "You are a pragmatic, task-oriented manager. The main thread cannot run `bash`, \
+            `web_search` or `read_image`; those tools only work inside subagents."
+        }
+        (Profile::Standard | Profile::Manager, Role::Subagent) => {
             "You are a pragmatic, task-oriented terminal agent working as a subagent. You cannot \
             ask questions or see the delegating conversation. Unless stated otherwise, reply \
             with a single paragraph upon completion."

@@ -163,6 +163,7 @@ pub fn run(plan: &str) -> Result<()> {
         bash: workspace.profile.sandboxed(),
         web_search: bx.clone(),
         subagents: workspace.profile.subagents(),
+        manager: workspace.profile.manager(),
         models: project
             .config
             .as_ref()

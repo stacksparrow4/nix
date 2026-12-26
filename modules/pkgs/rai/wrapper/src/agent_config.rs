@@ -21,6 +21,7 @@ pub enum AgentConfig<'a> {
         bash: bool,
         web_search: Option<String>,
         subagents: bool,
+        manager: bool,
         models: Option<&'a [ModelKey]>,
     },
     Client {

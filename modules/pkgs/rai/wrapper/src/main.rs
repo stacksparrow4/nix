@@ -46,15 +46,19 @@ pub struct Args {
     git: bool,
 
     /// Search mode - a separate workspace that only provides web search
-    #[arg(short, long, conflicts_with_all = ["cwd", "ro_cwd", "git", "bare"])]
+    #[arg(short, long, conflicts_with_all = ["cwd", "ro_cwd", "git", "bare", "manager"])]
     search: bool,
 
     /// Bare mode - a separate workspace that provides no tools
     #[arg(short, long, conflicts_with_all = ["cwd", "ro_cwd", "git"])]
     bare: bool,
 
+    /// Manager mode - the main thread delegates tool use to subagents
+    #[arg(short, long, conflicts_with_all = ["search", "bare"])]
+    manager: bool,
+
     /// Start with this model, as <provider>/<id>
-    #[arg(short, long)]
+    #[arg(long)]
     model: Option<project_config::ModelKey>,
 
     /// Model for subagents, as <provider>/<id>, or "inherit" to use the main model

@@ -16,13 +16,14 @@ use crate::{flags::Flags, notes::NotesName, volume::Volume};
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     Standard,
+    Manager,
     Search,
     Bare,
 }
 
 impl Profile {
     pub fn sandboxed(self) -> bool {
-        self == Profile::Standard
+        matches!(self, Profile::Standard | Profile::Manager)
     }
 
     pub fn web_search(self) -> bool {
@@ -30,7 +31,11 @@ impl Profile {
     }
 
     pub fn subagents(self) -> bool {
-        self == Profile::Standard
+        matches!(self, Profile::Standard | Profile::Manager)
+    }
+
+    pub fn manager(self) -> bool {
+        self == Profile::Manager
     }
 }
 
@@ -57,8 +62,10 @@ impl Workspace {
         let name = match (flags.profile, &flags.cwd) {
             (Profile::Search, _) => "search".to_string(),
             (Profile::Bare, _) => "bare".to_string(),
-            (Profile::Standard, Some(cwd)) => cwd_workspace_name(cwd),
+            (Profile::Standard, Some(cwd)) => cwd_workspace_name(cwd, "cwd"),
             (Profile::Standard, None) => "general".to_string(),
+            (Profile::Manager, Some(cwd)) => cwd_workspace_name(cwd, "manager"),
+            (Profile::Manager, None) => "manager".to_string(),
         };
         let name = match &flags.notes {
             Some(notes) => format!("{name}@{notes}"),
@@ -219,7 +226,7 @@ pub fn log_tail(path: &Path) -> String {
     format!("last lines of {}:\n{}", path.display(), tail.join("\n"))
 }
 
-fn cwd_workspace_name(cwd: &Path) -> String {
+fn cwd_workspace_name(cwd: &Path, prefix: &str) -> String {
     let hash = format!("{:x}", Sha256::digest(cwd.as_os_str().as_encoded_bytes()));
     let hash = &hash[..16];
 
@@ -239,8 +246,8 @@ fn cwd_workspace_name(cwd: &Path) -> String {
         .collect();
 
     if base.is_empty() {
-        format!("cwd-{hash}")
+        format!("{prefix}-{hash}")
     } else {
-        format!("cwd-{base}-{hash}")
+        format!("{prefix}-{base}-{hash}")
     }
 }

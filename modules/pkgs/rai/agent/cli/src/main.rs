@@ -36,6 +36,7 @@ struct ServerConfig {
     bash: bool,
     web_search: Option<PathBuf>,
     subagents: bool,
+    manager: bool,
     models: Option<Vec<String>>,
 }
 
@@ -120,6 +121,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
                 task: config.subagents,
                 read_image: config.bash,
             },
+            manager: config.manager,
             preferred_model: user.default_model,
             default_hide_thinking: user.default_hide_thinking,
             allowed,

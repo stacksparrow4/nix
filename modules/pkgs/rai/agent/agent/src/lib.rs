@@ -31,6 +31,8 @@ const ABORT_GRACE: Duration = Duration::from_secs(10);
 pub const SANDBOX_GONE: &str = "sandbox exited";
 const FINALIZE_PROMPT: &str = "You have reached your context limit and must stop working now. Do not call any more tools. Write your final response to the task: report what you found and did, what remains unfinished, and anything the caller needs to continue.";
 const FINALIZE_SKIPPED: &str = "Not executed: context limit reached.";
+const DELEGATE_ONLY: &str =
+    "This tool only works inside subagents. Use the `subagent` tool to delegate this work.";
 
 #[async_trait]
 pub trait Host: Send + Sync {
@@ -145,6 +147,7 @@ pub struct ModelLaunch {
 pub struct Agent {
     pub max_turns: usize,
     pub tools: Tools,
+    pub block_direct_tools: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -525,6 +528,17 @@ impl Agent {
             ..
         } = *ctx;
         let args = &call.arguments;
+        if self.block_direct_tools
+            && matches!(
+                call.name.as_str(),
+                bash::NAME | read_image::NAME | web_search::NAME
+            )
+        {
+            return (
+                ToolResult::new(DELEGATE_ONLY.to_string(), true),
+                ToolEnd::Done,
+            );
+        }
         match call.name.as_str() {
             bash::NAME if self.tools.bash => bash::run(sandbox, args, cancel).await,
             read_image::NAME if self.tools.read_image(&model.model) => {
