@@ -53,7 +53,6 @@ pub trait Host: Send + Sync {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     Done,
-    TurnLimit(usize),
     Aborted,
     SandboxGone,
     Error(String),
@@ -63,7 +62,6 @@ impl Outcome {
     pub fn error(&self) -> Option<String> {
         match self {
             Outcome::Done | Outcome::Aborted => None,
-            Outcome::TurnLimit(turns) => Some(format!("Turn limit of {turns} reached")),
             Outcome::SandboxGone => Some(SANDBOX_GONE.to_string()),
             Outcome::Error(e) => Some(e.clone()),
         }
@@ -145,7 +143,6 @@ pub struct ModelLaunch {
 }
 
 pub struct Agent {
-    pub max_turns: usize,
     pub tools: Tools,
     pub block_direct_tools: bool,
 }
@@ -259,12 +256,7 @@ impl Agent {
         } = *ctx;
 
         let mut finalize = false;
-        let mut turns = 0;
         loop {
-            if !finalize && turns == self.max_turns {
-                return Ok(Outcome::TurnLimit(self.max_turns));
-            }
-            turns += 1;
             if cancel.is_cancelled() {
                 return Ok(Outcome::Aborted);
             }

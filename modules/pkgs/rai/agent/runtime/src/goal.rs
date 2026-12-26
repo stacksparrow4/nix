@@ -380,7 +380,7 @@ impl Runtime {
                 self.end_goal_locked(&mut state, CANCELLED);
                 return Next::Stop;
             }
-            Outcome::Done | Outcome::TurnLimit(_) => {
+            Outcome::Done => {
                 goal.failures = 0;
                 if goal.last_lap {
                     self.end_goal_locked(

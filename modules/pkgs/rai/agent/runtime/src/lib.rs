@@ -39,8 +39,6 @@ use writer::{ReadPool, Writer};
 
 const EVENT_CAPACITY: usize = 1024;
 const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_TURNS: usize = 200;
-const SUBAGENT_MAX_TURNS: usize = 50;
 const NOT_RUNNING: &str = "Generation is not running";
 const OTHER_SESSION: &str =
     "Earlier turns ran in another session sandbox; their files are not available here";
@@ -183,12 +181,10 @@ impl Runtime {
                 workspace,
                 system_prompt,
                 agent: Agent {
-                    max_turns: MAX_TURNS,
                     tools: tools.clone(),
                     block_direct_tools: manager,
                 },
                 subagent: Agent {
-                    max_turns: SUBAGENT_MAX_TURNS,
                     tools,
                     block_direct_tools: false,
                 },
