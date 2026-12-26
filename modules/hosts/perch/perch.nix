@@ -46,6 +46,7 @@
                 rai
                 ssh
                 sops
+                reversing
               ];
 
               # Dirty hack to disable wayland fractional scale on brave
