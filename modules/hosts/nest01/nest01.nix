@@ -90,8 +90,6 @@
                     }
                   ];
                 };
-
-                sops.opRef = "op://Private/nbui3ljmiwkx4aw2tvym6kkg4y";
               };
             };
 

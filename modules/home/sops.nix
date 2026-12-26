@@ -9,6 +9,7 @@
     {
       options.sprrw.sops.opRef = lib.mkOption {
         type = lib.types.str;
+        default = "op://Private/nbui3ljmiwkx4aw2tvym6kkg4y";
       };
 
       config = {
