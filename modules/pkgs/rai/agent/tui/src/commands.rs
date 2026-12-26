@@ -82,11 +82,6 @@ pub const COMMANDS: &[Command] = &[
         "Remove stored credentials for a provider",
         Run::Rest(App::cmd_logout),
     ),
-    command(
-        "parent",
-        "Return from a subagent to its parent conversation",
-        Run::Plain(App::cmd_parent),
-    ),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {

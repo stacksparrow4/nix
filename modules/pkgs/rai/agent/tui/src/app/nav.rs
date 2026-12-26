@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use rai_protocol::{Generation, NodeId, NodeKind, Request};
 
-use super::{App, Back, Pending};
+use super::{App, Back, Pending, Screen};
 use crate::graph::GraphSel;
 
 impl App {
@@ -257,21 +257,7 @@ impl App {
                 .is_some_and(|s| s.kind == NodeKind::User && s.exchange_root_id == s.id);
 
         if !self.graph.detailed || subagent_root {
-            let Some(last) = self
-                .cache
-                .exchange(&sel)
-                .map(|ex| ex.chain.last().cloned().unwrap_or(sel.clone()))
-            else {
-                self.info("Loading…");
-                return;
-            };
-            let generation = self.server.gens.values().find(|g| g.root_user_id == sel);
-            let running = generation.is_some()
-                || self.cache.nodes.get(&last).is_some_and(|s| s.status.is_running());
-            let target = generation.map_or(last, |g| g.leaf_node_id.clone());
-            self.remember_return(subagent);
-            self.set_cursor(Some(target), running);
-            self.to_normal();
+            self.open_exchange(sel, subagent, false);
             return;
         }
 
@@ -305,7 +291,7 @@ impl App {
 
     pub(super) fn open_parent(&mut self) {
         let Some(spawn) = self.chat.conv.spawned_by().cloned() else {
-            self.error("Not viewing a subagent");
+            self.open_working_subagent();
             return;
         };
         let (cursor, follow) = match self.chat.back.pop() {
@@ -332,6 +318,59 @@ impl App {
         };
         self.set_cursor(cursor, follow);
         self.to_normal();
+    }
+
+    fn open_working_subagent(&mut self) {
+        let Some(root) = self.first_working_subagent() else {
+            self.error("No working subagents");
+            return;
+        };
+        if self.cache.cached_exchange(&root).is_some() {
+            self.open_exchange(root, true, true);
+        } else {
+            self.pending_subagent = Some(root.clone());
+            self.cache.exchange(&root);
+        }
+    }
+
+    fn first_working_subagent(&self) -> Option<NodeId> {
+        self.chat.conv.task_calls().into_iter().find_map(|call| {
+            if !call.pending {
+                return None;
+            }
+            let key = (call.turn_id, call.call_id);
+            self.subagents.roots.get(&key).cloned().or(call.subagent)
+        })
+    }
+
+    fn open_exchange(&mut self, sel: NodeId, subagent: bool, force_follow: bool) {
+        let Some(last) = self
+            .cache
+            .exchange(&sel)
+            .map(|ex| ex.chain.last().cloned().unwrap_or_else(|| sel.clone()))
+        else {
+            self.info("Loading…");
+            return;
+        };
+        let generation = self.server.gens.values().find(|g| g.root_user_id == sel);
+        let running = force_follow
+            || generation.is_some()
+            || self.cache.nodes.get(&last).is_some_and(|s| s.status.is_running());
+        let target = generation.map_or(last, |g| g.leaf_node_id.clone());
+        self.remember_return(subagent);
+        self.set_cursor(Some(target), running);
+        self.to_normal();
+    }
+
+    pub(super) fn on_exchange_loaded(&mut self, id: &NodeId) {
+        if self.pending_subagent.as_ref() != Some(id) {
+            return;
+        }
+        self.pending_subagent = None;
+        if self.chat.conv.spawned_by().is_some() || !matches!(self.screen, Screen::Prompt) {
+            return;
+        }
+        self.open_exchange(id.clone(), true, true);
     }
 
     pub(super) fn new_conversation(&mut self) {

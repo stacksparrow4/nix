@@ -305,6 +305,7 @@ pub struct App {
     pub graph: GraphView,
     pub usage: UsagePoll,
     subagents: Subagents,
+    pending_subagent: Option<NodeId>,
     pub screen: Screen,
     pub editor: Editor,
     keymap: Keymap,
@@ -377,6 +378,7 @@ impl App {
                 due: Instant::now(),
             },
             subagents: Subagents::default(),
+            pending_subagent: None,
             screen: Screen::Prompt,
             editor: Editor::default(),
             keymap: Keymap::new(),
@@ -718,12 +720,19 @@ impl App {
                 for s in &view.chain {
                     self.note_progress(s);
                 }
-                self.cache.store_exchange(id, view);
+                let id = id.clone();
+                self.cache.store_exchange(id.clone(), view);
+                self.on_exchange_loaded(&id);
             }
             (key @ (CacheKey::Children(_) | CacheKey::Ancestors(_)), Ok(Response::Summaries(list))) => {
                 self.cache.store_ids(key, list)
             }
             (key, result) => {
+                if let CacheKey::Exchange(id) = &key
+                    && self.pending_subagent.as_ref() == Some(id)
+                {
+                    self.pending_subagent = None;
+                }
                 match result {
                     Err(e) => self.error(e),
                     Ok(other) => self.error(format!("Unexpected response from server: {other:?}")),
@@ -767,6 +776,7 @@ impl App {
             Event::ModelsChanged { models } => self.on_models(models),
             Event::Login { login, update } => self.on_login_update(login, update),
             Event::Resync => {
+                self.pending_subagent = None;
                 self.cache.clear();
                 self.cache.children(None);
                 self.load_path();

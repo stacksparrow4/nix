@@ -10,7 +10,7 @@ use crate::{
     editor::ViMode,
 };
 
-const READ_ONLY: &str = "Subagent conversations are read-only; press ctrl+g or run /parent to return";
+const READ_ONLY: &str = "Subagent conversations are read-only; press ctrl+g to return";
 
 pub struct CommandMenu {
     query: String,
@@ -167,11 +167,6 @@ impl App {
     pub(crate) fn cmd_new(&mut self) {
         self.editor.take();
         self.new_conversation();
-    }
-
-    pub(crate) fn cmd_parent(&mut self) {
-        self.editor.take();
-        self.open_parent();
     }
 
     pub(crate) fn cmd_or_model(&mut self, args: &[&str]) {
