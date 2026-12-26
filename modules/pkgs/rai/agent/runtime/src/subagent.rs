@@ -57,17 +57,6 @@ fn failure(error: &str, report: &str) -> String {
 #[async_trait]
 impl Spawner for SubagentSpawner<'_> {
     async fn spawn(&self, task: Task<'_>, cancel: CancellationToken) -> ToolOutput {
-        let slots = self.rt.inner.subagent_slots.clone();
-        let _permit = tokio::select! {
-            permit = slots.acquire_owned() => match permit {
-                Ok(permit) => permit,
-                Err(e) => return (ToolResult::new(format!("Subagent failed: {e}"), true), ToolEnd::Done),
-            },
-            _ = cancel.cancelled() => {
-                return (ToolResult::new("Subagent aborted", true), ToolEnd::Aborted);
-            }
-        };
-
         let id = new_id();
         let root = Node {
             id: id.clone(),

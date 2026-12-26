@@ -28,7 +28,7 @@ use rai_tree::{
     Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store,
     UserBash, UserPayload, context_percent, new_id, now_ms,
 };
-use tokio::sync::{Notify, Semaphore, broadcast};
+use tokio::sync::{Notify, broadcast};
 use tokio_util::sync::CancellationToken;
 
 use pins::Pins;
@@ -41,7 +41,6 @@ const EVENT_CAPACITY: usize = 1024;
 const COST_REFRESH_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_TURNS: usize = 200;
 const SUBAGENT_MAX_TURNS: usize = 50;
-const SUBAGENT_SLOTS: usize = 4;
 const NOT_RUNNING: &str = "Generation is not running";
 const OTHER_SESSION: &str =
     "Earlier turns ran in another session sandbox; their files are not available here";
@@ -136,7 +135,6 @@ struct Inner {
     system_prompt: String,
     agent: Agent,
     subagent: Agent,
-    subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
     preferred_model: Option<String>,
     default_hide_thinking: bool,
@@ -194,7 +192,6 @@ impl Runtime {
                     tools,
                     block_direct_tools: false,
                 },
-                subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,
                 preferred_model,
                 default_hide_thinking,
