@@ -667,15 +667,6 @@ fn usage_delta(resets_at: Option<i64>) -> Option<String> {
     })
 }
 
-fn session_cost(app: &App) -> f64 {
-    app.chat.conv
-        .nodes
-        .iter()
-        .filter_map(|n| n.turn().and_then(|t| t.message.usage()))
-        .map(|u| u.cost.total)
-        .sum()
-}
-
 fn usage_span(app: &App) -> Option<Span<'static>> {
     let info = app
         .usage
@@ -687,7 +678,7 @@ fn usage_span(app: &App) -> Option<Span<'static>> {
             let credits = info.usage.credits.as_ref()?;
             let remaining = credits.total_credits - credits.total_usage;
             Some(Span::styled(
-                format!("{} used ({} left)", cost(session_cost(app)), cost(remaining)),
+                format!("{} used ({} left)", cost(app.session_cost()), cost(remaining)),
                 fg(DIM),
             ))
         }

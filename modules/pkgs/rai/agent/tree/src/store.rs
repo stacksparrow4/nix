@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::{
@@ -275,6 +276,34 @@ impl Store {
             ),
             [turn_id],
         )
+    }
+
+    pub fn cost_nodes(&self, id: &str) -> Result<Vec<Node>> {
+        let mut seen = HashSet::new();
+        let mut nodes = Vec::new();
+        let mut frontier = Vec::new();
+        for node in self.display_path(id)? {
+            if seen.insert(node.id.clone()) {
+                frontier.push(node.id.clone());
+                nodes.push(node);
+            }
+        }
+        while let Some(turn) = frontier.pop() {
+            for root in self.subagents_of(&turn)? {
+                if !seen.insert(root.id.clone()) {
+                    continue;
+                }
+                frontier.push(root.id.clone());
+                nodes.push(root.clone());
+                for node in self.exchange_chain(&root.id)? {
+                    if seen.insert(node.id.clone()) {
+                        frontier.push(node.id.clone());
+                        nodes.push(node);
+                    }
+                }
+            }
+        }
+        Ok(nodes)
     }
 
     pub fn path(&self, id: &str) -> Result<Vec<Node>> {

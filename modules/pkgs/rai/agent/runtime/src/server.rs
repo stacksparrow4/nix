@@ -6,8 +6,8 @@ use std::{
 
 use rai_ai::{LoginControl, LoginEvent};
 use rai_protocol::{
-    AuthMethod, ClientMsg, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg, read_msg,
-    write_msg,
+    AuthMethod, ClientMsg, CostEntry, EndpointList, Event, ExchangeView, Hello, Request, Response, ServerMsg,
+    read_msg, write_msg,
 };
 use rai_tree::{ForkKind, Node, NodeSummary, SandboxMode};
 use tokio::{
@@ -247,6 +247,23 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         Request::Path { node } => Ok(Response::Path(
             rt.read(move |s| s.display_path(&node)).await?,
         )),
+        Request::Costs { node } => {
+            let nodes = rt.read(move |s| s.cost_nodes(&node)).await?;
+            Ok(Response::Costs(
+                nodes
+                    .into_iter()
+                    .map(|n| CostEntry {
+                        exchange_root_id: n.exchange_root_id.clone(),
+                        spawned_by_turn: n.spawned_by.as_ref().map(|s| s.turn_id.clone()),
+                        cost: n
+                            .turn()
+                            .and_then(|t| t.message.usage())
+                            .map_or(0.0, |u| u.cost.total),
+                        id: n.id,
+                    })
+                    .collect(),
+            ))
+        }
         Request::PathSummaries { node } => {
             let nodes = rt.read(move |s| s.graph_path(&node)).await?;
             Ok(Response::Summaries(summaries(nodes)))

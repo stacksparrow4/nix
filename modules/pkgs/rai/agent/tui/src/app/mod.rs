@@ -1,4 +1,5 @@
 mod cache;
+mod costs;
 mod input;
 mod login;
 mod models;
@@ -19,6 +20,7 @@ use rai_protocol::{
 };
 
 pub use cache::{Cache, CacheKey};
+use costs::Costs;
 pub use login::{AuthMode, LoginFlow, ProviderPicker};
 pub use models::{EndpointPicker, ModelPicker, ModelTarget};
 pub use prompt::PathMenu;
@@ -69,6 +71,7 @@ impl Snap {
 enum Pending {
     Cache(CacheKey, u64),
     Path(NodeId),
+    Costs,
     Search,
     EditResend,
     Attach,
@@ -305,6 +308,7 @@ pub struct App {
     pub graph: GraphView,
     pub usage: UsagePoll,
     subagents: Subagents,
+    costs: Costs,
     pending_subagent: Option<NodeId>,
     pub screen: Screen,
     pub editor: Editor,
@@ -378,6 +382,7 @@ impl App {
                 due: Instant::now(),
             },
             subagents: Subagents::default(),
+            costs: Costs::default(),
             pending_subagent: None,
             screen: Screen::Prompt,
             editor: Editor::default(),
@@ -517,6 +522,10 @@ impl App {
         }
     }
 
+    pub fn session_cost(&self) -> f64 {
+        self.costs.sum(&self.chat.conv.nodes)
+    }
+
     fn set_cursor(&mut self, cursor: Option<NodeId>, follow: bool) {
         self.chat.follow = follow;
         if self.chat.cursor != cursor {
@@ -624,13 +633,17 @@ impl App {
             (Pending::Auth, _) => {}
             (Pending::Cache(key, epoch), result) => self.on_cache(key, epoch, result),
             (Pending::Path(id), Ok(Response::Path(nodes))) => {
+                for n in &nodes {
+                    self.costs.observe(n);
+                }
                 for n in &nodes[fork_context_len(&nodes)..] {
                     self.cache.put(n.summary());
                     self.track(n);
                 }
                 if self.chat.cursor.as_ref() == Some(&id) {
-                    self.chat.conv.set(Some(id), nodes);
+                    self.chat.conv.set(Some(id.clone()), nodes);
                     self.sync_tasks();
+                    self.send(Request::Costs { node: id }, Pending::Costs);
                 }
             }
             (Pending::Path(id), Err(e)) => {
@@ -650,6 +663,11 @@ impl App {
                     let id = root.id.clone();
                     self.cache.put(root);
                     self.track_subagent(&id);
+                }
+            }
+            (Pending::Costs, Ok(Response::Costs(entries))) => {
+                for entry in entries {
+                    self.costs.merge(entry);
                 }
             }
             (Pending::Search, Ok(Response::Summaries(hits))) => {
@@ -749,6 +767,7 @@ impl App {
         match event {
             Event::NodeCreated(node) => self.on_created(node),
             Event::NodeUpdated(node) => {
+                self.costs.observe(&node);
                 let summary = node.summary();
                 self.note_progress(&summary);
                 self.cache.put(summary);
@@ -778,6 +797,7 @@ impl App {
             Event::Resync => {
                 self.pending_subagent = None;
                 self.cache.clear();
+                self.costs.clear();
                 self.cache.children(None);
                 self.load_path();
             }
@@ -808,6 +828,7 @@ impl App {
     }
 
     fn on_created(&mut self, node: Node) {
+        self.costs.observe(&node);
         if let Some(spawn) = &node.spawned_by {
             self.subagents.roots.insert(
                 (spawn.turn_id.clone(), spawn.call_id.clone()),

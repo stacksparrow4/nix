@@ -26,6 +26,7 @@ pub enum Request {
     Children { parent: Option<NodeId> },
     Exchange { user_id: NodeId },
     Path { node: NodeId },
+    Costs { node: NodeId },
     PathSummaries { node: NodeId },
     Node { id: NodeId },
     Subagents { turn: NodeId },
@@ -179,11 +180,21 @@ pub struct ExchangeView {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CostEntry {
+    pub id: NodeId,
+    pub exchange_root_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawned_by_turn: Option<NodeId>,
+    pub cost: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Response {
     Summaries(Vec<NodeSummary>),
     Exchange(ExchangeView),
     Path(Vec<Node>),
+    Costs(Vec<CostEntry>),
     Node(Option<Node>),
     Sandboxes(Vec<SandboxInfo>),
     Submitted(Submitted),
