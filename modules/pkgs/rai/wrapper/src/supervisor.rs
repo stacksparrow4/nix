@@ -15,7 +15,7 @@ use crate::{
     flags::Shared,
     process,
     project_config::{self, Project},
-    prompt::{Role, system_prompt},
+    prompt::system_prompt,
     sandbox, signals,
     socket::hold_connection,
     volume::{Access, Kind, Volume},
@@ -153,12 +153,7 @@ pub fn run(plan: &str) -> Result<()> {
 
     let (_config_dir, config_path) = AgentConfig::Server {
         workspace: &workspace.name,
-        system_prompt: system_prompt(&workspace, Role::Main, project.agents_md.as_deref()),
-        subagent_system_prompt: system_prompt(
-            &workspace,
-            Role::Subagent,
-            project.agents_md.as_deref(),
-        ),
+        system_prompt: system_prompt(&workspace, project.agents_md.as_deref()),
         pi_bridge: env_var("SPRRW_RAI_PI_BRIDGE")?,
         bash: workspace.profile.sandboxed(),
         web_search: bx.clone(),

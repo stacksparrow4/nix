@@ -20,13 +20,8 @@ pub fn tool() -> Tool {
             "properties": {
                 "prompt": {
                     "type": "string",
-                    "description": "The prompt for the subagent. Must be self-contained unless \
-                        `fork` is true.",
-                },
-                "fork": {
-                    "type": "boolean",
-                    "description": "If true, the subagent starts with a copy of this \
-                        conversation so far, and the prompt can refer to it.",
+                    "description": "The prompt for the subagent. The subagent starts with a \
+                        copy of this conversation so far, so the prompt can refer to it.",
                 },
             },
             "required": ["prompt"],
@@ -38,7 +33,6 @@ pub struct Task<'a> {
     pub turn_id: &'a str,
     pub call_id: &'a str,
     pub prompt: &'a str,
-    pub fork: bool,
 }
 
 #[async_trait]
@@ -49,8 +43,6 @@ pub trait Spawner: Send + Sync {
 #[derive(Deserialize)]
 struct Args {
     prompt: String,
-    #[serde(default)]
-    fork: Option<bool>,
 }
 
 pub async fn run(
@@ -80,7 +72,6 @@ pub async fn run(
         turn_id,
         call_id,
         prompt: &args.prompt,
-        fork: args.fork.unwrap_or(false),
     };
     spawner.spawn(task, cancel.child_token()).await
 }

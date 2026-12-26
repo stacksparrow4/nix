@@ -85,7 +85,6 @@ impl Spawner for SubagentSpawner<'_> {
             spawned_by: Some(SpawnRef {
                 turn_id: task.turn_id.to_string(),
                 call_id: task.call_id.to_string(),
-                fork: task.fork,
             }),
         };
         if let Err(e) = self.rt.insert_node(root, None).await {
@@ -99,26 +98,22 @@ impl Spawner for SubagentSpawner<'_> {
         let host = LocalStore {
             rt: self.rt,
             generation: None,
-            goal_tool: task.fork && self.rt.state().owns_goal(self.generation),
+            goal_tool: self.rt.state().owns_goal(self.generation),
             window: model.model.context_window,
             parent: Some(self.generation),
             finalized: Mutex::new(None),
             spawner: None,
         };
         let inner = &self.rt.inner;
-        let (agent, system_prompt) = match task.fork {
-            true => (&inner.forked, &inner.system_prompt),
-            false => (&inner.subagent, &inner.subagent_system_prompt),
-        };
         let ctx = RunContext {
             host: &host,
             sandbox: &*self.launch.sandbox,
             bridge: &inner.bridge,
             model,
-            system_prompt,
+            system_prompt: &inner.system_prompt,
             cancel: &cancel,
         };
-        let end = agent.run(ctx, &id).await;
+        let end = inner.subagent.run(ctx, &id).await;
 
         let (report, truncated) = self.report(end.leaf).await;
         let finalized = *host.finalized.lock().unwrap();

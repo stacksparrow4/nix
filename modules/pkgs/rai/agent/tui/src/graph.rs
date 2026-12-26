@@ -194,11 +194,10 @@ fn spawned(s: &NodeSummary) -> bool {
     s.parent_id.is_none() && s.spawned_by.is_some()
 }
 
-fn subagent_header(fork: bool) -> Line<'static> {
-    let text = if fork { "subagent · forked" } else { "subagent · context cleared" };
+fn subagent_header() -> Line<'static> {
     Line::from(vec![
         Span::styled("⟲ ", fg(ACCENT)),
-        Span::styled(text, fg(MUTED)),
+        Span::styled("subagent", fg(MUTED)),
     ])
 }
 
@@ -427,8 +426,8 @@ impl App {
                     };
                     let spawn = summary.as_ref().filter(|s| spawned(s)).and_then(|s| s.spawned_by.as_ref());
                     let is_spawned = spawn.is_some();
-                    if let Some(spawn) = spawn {
-                        body.insert(0, subagent_header(spawn.fork));
+                    if spawn.is_some() {
+                        body.insert(0, subagent_header());
                     }
                     let edge = match (&summary, parent.map(|p| nodes[p].id.clone())) {
                         (Some(s), Some(GItem::Sel(GraphSel::Node(pid) | GraphSel::Subagents(pid)))) => {

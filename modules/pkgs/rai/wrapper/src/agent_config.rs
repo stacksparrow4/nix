@@ -16,7 +16,6 @@ pub enum AgentConfig<'a> {
     Server {
         workspace: &'a str,
         system_prompt: String,
-        subagent_system_prompt: String,
         pi_bridge: String,
         bash: bool,
         web_search: Option<String>,

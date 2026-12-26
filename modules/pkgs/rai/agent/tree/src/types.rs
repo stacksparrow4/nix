@@ -128,13 +128,11 @@ impl ToolResult {
 pub struct SpawnRef {
     pub turn_id: NodeId,
     pub call_id: String,
-    #[serde(default)]
-    pub fork: bool,
 }
 
 pub fn fork_directive(prompt: &str) -> String {
     format!(
-        "You are now a forked subagent. The conversation above is context only. You cannot ask \
+        "You are working as a subagent. The conversation above is context only. You cannot ask \
         questions, and the delegating agent sees only your final reply. Unless stated otherwise, \
         reply with a single paragraph upon completion.\n\nTask:\n{prompt}"
     )
@@ -489,11 +487,7 @@ pub fn tool_label(name: &str, arguments: &Value, max: usize) -> String {
     if name == SUBAGENT_TOOL
         && let Some(prompt) = arguments.get("prompt").and_then(Value::as_str)
     {
-        let label = match arguments.get("fork").and_then(Value::as_bool) {
-            Some(true) => "subagent (f)",
-            _ => "subagent (c)",
-        };
-        return format!("{label} {}", one_line(prompt, max));
+        return format!("subagent {}", one_line(prompt, max));
     }
     name.to_string()
 }

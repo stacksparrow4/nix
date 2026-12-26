@@ -31,7 +31,6 @@ enum Config {
 struct ServerConfig {
     workspace: String,
     system_prompt: String,
-    subagent_system_prompt: String,
     pi_bridge: PathBuf,
     bash: bool,
     web_search: Option<PathBuf>,
@@ -114,7 +113,6 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
             pins_path: PathBuf::from(PINS_PATH),
             workspace: config.workspace,
             system_prompt: config.system_prompt,
-            subagent_system_prompt: config.subagent_system_prompt,
             tools: Tools {
                 bash: config.bash,
                 web_search: config.web_search,

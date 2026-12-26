@@ -4,33 +4,28 @@ use crate::{
     workspace::{Profile, Workspace},
 };
 
-pub fn system_prompt(workspace: &Workspace, role: Role, agents_md: Option<&str>) -> String {
+pub fn system_prompt(workspace: &Workspace, agents_md: Option<&str>) -> String {
     let date = format!(
         "Current date: {}",
         chrono::Local::now().format("%A, %B %-d, %Y")
     );
 
-    let intro = match (workspace.profile, role) {
-        (Profile::Bare, _) => return String::from("You are a technical assistant."),
-        (Profile::Search, _) => {
+    let intro = match workspace.profile {
+        Profile::Bare => return String::from("You are a technical assistant."),
+        Profile::Search => {
             return format!("You are a technical assistant.\n\n{date}");
         }
-        (Profile::Standard, Role::Main) => {
+        Profile::Standard => {
             "You are a pragmatic, task-oriented terminal agent. You focus solely on completing \
             the user's requests."
         }
-        (Profile::Manager, Role::Main) => {
+        Profile::Manager => {
             "You are a pragmatic, task-oriented manager. The main thread cannot run `bash`, \
             `web_search` or `read_image`; those tools only work inside subagents."
         }
-        (Profile::Standard | Profile::Manager, Role::Subagent) => {
-            "You are a pragmatic, task-oriented terminal agent working as a subagent. You cannot \
-            ask questions or see the delegating conversation. Unless stated otherwise, reply \
-            with a single paragraph upon completion."
-        }
     };
 
-    let guidelines = guidelines(workspace.cwd.is_some(), workspace.notes.is_some(), role)
+    let guidelines = guidelines(workspace.cwd.is_some(), workspace.notes.is_some())
         .iter()
         .map(|g| format!("- {g}"))
         .collect::<Vec<_>>()
@@ -38,12 +33,6 @@ pub fn system_prompt(workspace: &Workspace, role: Role, agents_md: Option<&str>)
     let context = agents_md.map(project_context).unwrap_or_default();
 
     format!("{intro}\n\nGuidelines:\n{guidelines}\n\n{context}{date}")
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Main,
-    Subagent,
 }
 
 fn project_context(contents: &str) -> String {
@@ -67,7 +56,7 @@ fn notes_guideline() -> String {
     )
 }
 
-fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
+fn guidelines(cwd: bool, notes: bool) -> Vec<String> {
     let mut guidelines = vec![
         "`uv` is available for Python packages",
         "You are in an Alpine container with a read-only /nix volume \
@@ -86,12 +75,10 @@ fn guidelines(cwd: bool, notes: bool, role: Role) -> Vec<String> {
     guidelines.push("When writing code, never use comments unless explicitly asked.");
     guidelines.push("Never test the code you wrote unless explicitly asked.");
 
-    if role == Role::Main {
-        guidelines.push(
-            "When asking the user a question, only ask one question at a time. \
-            This means that your next questions can use the context from the previous answer.",
-        );
-    }
+    guidelines.push(
+        "When asking the user a question, only ask one question at a time. \
+        This means that your next questions can use the context from the previous answer.",
+    );
 
     guidelines
         .into_iter()

@@ -31,7 +31,7 @@ pub const TASK: &str = "subagent";
 pub fn fork_context_len(nodes: &[Node]) -> usize {
     nodes
         .iter()
-        .position(|n| n.spawned_by.as_ref().is_some_and(|s| s.fork))
+        .position(|n| n.spawned_by.is_some())
         .map_or(0, |i| i + 1)
 }
 
@@ -472,11 +472,7 @@ fn tool_title(
 ) -> Vec<Span<'static>> {
     let title = bold(TOOL_TITLE);
     if task.is_some() {
-        let label = match arguments.get("fork").and_then(Value::as_bool) {
-            Some(true) => "subagent (f) ",
-            _ => "subagent (c) ",
-        };
-        let mut spans = vec![Span::styled(label, title)];
+        let mut spans = vec![Span::styled("subagent ", title)];
         if let Some(prompt) = arguments.get("prompt").and_then(Value::as_str) {
             spans.push(Span::styled(
                 sanitize(prompt.trim()),

@@ -54,7 +54,6 @@ pub struct RuntimeConfig {
     pub pins_path: PathBuf,
     pub workspace: String,
     pub system_prompt: String,
-    pub subagent_system_prompt: String,
     pub tools: Tools,
     pub manager: bool,
     pub preferred_model: Option<String>,
@@ -135,10 +134,8 @@ impl Started {
 struct Inner {
     workspace: String,
     system_prompt: String,
-    subagent_system_prompt: String,
     agent: Agent,
     subagent: Agent,
-    forked: Agent,
     subagent_slots: Arc<Semaphore>,
     bridge: Bridge,
     preferred_model: Option<String>,
@@ -166,7 +163,6 @@ impl Runtime {
             pins_path,
             workspace,
             system_prompt,
-            subagent_system_prompt,
             tools,
             manager,
             preferred_model,
@@ -188,24 +184,15 @@ impl Runtime {
             inner: Arc::new(Inner {
                 workspace,
                 system_prompt,
-                subagent_system_prompt,
-                subagent: Agent {
-                    max_turns: SUBAGENT_MAX_TURNS,
-                    tools: Tools {
-                        task: false,
-                        ..tools.clone()
-                    },
-                    block_direct_tools: false,
-                },
-                forked: Agent {
-                    max_turns: SUBAGENT_MAX_TURNS,
-                    tools: tools.clone(),
-                    block_direct_tools: false,
-                },
                 agent: Agent {
                     max_turns: MAX_TURNS,
-                    tools,
+                    tools: tools.clone(),
                     block_direct_tools: manager,
+                },
+                subagent: Agent {
+                    max_turns: SUBAGENT_MAX_TURNS,
+                    tools,
+                    block_direct_tools: false,
                 },
                 subagent_slots: Arc::new(Semaphore::new(SUBAGENT_SLOTS)),
                 bridge,

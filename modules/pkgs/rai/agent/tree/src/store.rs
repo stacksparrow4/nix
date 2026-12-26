@@ -59,8 +59,7 @@ CREATE TABLE nodes(
   fork_kind        TEXT NULL,
   created_at       INTEGER NOT NULL,
   spawned_by_turn  TEXT NULL,
-  spawned_by_call  TEXT NULL,
-  spawned_fork     INTEGER NOT NULL DEFAULT 0
+  spawned_by_call  TEXT NULL
 );
 CREATE INDEX nodes_parent ON nodes(parent_id);
 CREATE INDEX nodes_spawned_by ON nodes(spawned_by_turn);
@@ -84,7 +83,7 @@ CREATE INDEX generations_root ON generations(root_user_id);
 ";
 
 const NODE_COLS: &str = "n.id, n.parent_id, n.body, n.status, n.stop_reason, n.exchange_root_id, \
-     n.fork_kind, n.created_at, n.spawned_by_turn, n.spawned_by_call, n.spawned_fork";
+     n.fork_kind, n.created_at, n.spawned_by_turn, n.spawned_by_call";
 
 fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
     let body: String = row.get("body")?;
@@ -93,7 +92,6 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
     })?;
     let turn_id: Option<String> = row.get("spawned_by_turn")?;
     let call_id: Option<String> = row.get("spawned_by_call")?;
-    let fork: bool = row.get("spawned_fork")?;
     Ok(Node {
         id: row.get("id")?,
         parent_id: row.get("parent_id")?,
@@ -105,11 +103,7 @@ fn row_to_node(row: &Row) -> rusqlite::Result<Node> {
         created_at: row.get("created_at")?,
         spawned_by: turn_id
             .zip(call_id)
-            .map(|(turn_id, call_id)| SpawnRef {
-                turn_id,
-                call_id,
-                fork,
-            }),
+            .map(|(turn_id, call_id)| SpawnRef { turn_id, call_id }),
     })
 }
 
@@ -203,8 +197,8 @@ impl Store {
     pub fn insert_node(&self, node: &Node, generation: Option<&str>) -> Result<()> {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         tx.execute(
-            "INSERT INTO nodes(id, parent_id, kind, body, status, stop_reason, exchange_root_id, fork_kind, created_at, spawned_by_turn, spawned_by_call, spawned_fork)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO nodes(id, parent_id, kind, body, status, stop_reason, exchange_root_id, fork_kind, created_at, spawned_by_turn, spawned_by_call)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 node.id,
                 node.parent_id,
@@ -217,7 +211,6 @@ impl Store {
                 node.created_at,
                 node.spawned_by.as_ref().map(|s| &s.turn_id),
                 node.spawned_by.as_ref().map(|s| &s.call_id),
-                node.spawned_by.as_ref().is_some_and(|s| s.fork),
             ],
         )
         .map_err(err)?;
@@ -330,11 +323,7 @@ impl Store {
 
     pub fn display_path(&self, id: &str) -> Result<Vec<Node>> {
         let mut path = self.path(id)?;
-        let Some(spawn) = path
-            .first()
-            .and_then(|n| n.spawned_by.clone())
-            .filter(|s| s.fork)
-        else {
+        let Some(spawn) = path.first().and_then(|n| n.spawned_by.clone()) else {
             return Ok(path);
         };
         let mut above = self.path(&spawn.turn_id)?;
