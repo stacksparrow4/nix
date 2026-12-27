@@ -12,7 +12,7 @@
         config = lib.mkOption {
           type = lib.types.attrsOf lib.types.anything;
           default = {
-            defaultModel = "openai-codex/gpt-6.2-sol";
+            defaultModel = "openai-codex/gpt-6.3-astra";
             scopedModels = ["openai-codex/gpt-6.2-sol" "openai-codex/gpt-6.3-astra" "openrouter/deepseek/deepseek-v4.1-flash-1214"];
             defaultHideThinking = true;
           };
