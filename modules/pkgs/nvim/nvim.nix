@@ -90,6 +90,8 @@
             python
             rust
             go
+            gotmpl
+            helm
             yaml
             json
             toml

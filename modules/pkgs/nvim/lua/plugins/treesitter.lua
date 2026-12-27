@@ -5,6 +5,17 @@ if runtime then
   vim.opt.runtimepath:prepend(vim.fn.fnamemodify(runtime, ":h"))
 end
 
+vim.filetype.add({
+  pattern = {
+    [".*/templates/.*"] = function(path)
+      local chart = path:match("^(.*)/templates/")
+      if vim.fn.filereadable(chart .. "/Chart.yaml") == 1 then
+        return "helm"
+      end
+    end,
+  },
+})
+
 vim.api.nvim_create_autocmd("FileType", {
   callback = function(args)
     local buf = args.buf
