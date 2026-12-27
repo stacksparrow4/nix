@@ -1,6 +1,6 @@
 use std::{borrow::Cow, ops::Range, sync::OnceLock, time::Instant};
 
-use rai_protocol::{AuthEvent, AuthPrompt, AuthState, QueueKind, SandboxState, UsageSource, percentiles};
+use rai_protocol::{AuthEvent, AuthPrompt, AuthState, QueueKind, SandboxState, UsageSource, UsageWindow, percentiles};
 use rai_protocol::{SandboxMode, SubagentLimit, context_percent, context_used, now_ms, one_line};
 use ratatui::{
     style::Style,
@@ -667,7 +667,14 @@ fn usage_delta(resets_at: Option<i64>) -> Option<String> {
     })
 }
 
-fn usage_span(app: &App) -> Option<Span<'static>> {
+fn usage_window(window: &UsageWindow) -> String {
+    let reset = usage_delta(window.resets_at)
+        .map(|delta| format!(" (reset {delta})"))
+        .unwrap_or_default();
+    format!("{}%{reset}", window.percent.round() as i64)
+}
+
+fn usage_span(app: &App, available: usize) -> Option<Span<'static>> {
     let info = app
         .usage
         .info
@@ -683,14 +690,16 @@ fn usage_span(app: &App) -> Option<Span<'static>> {
             ))
         }
         UsageSource::Anthropic | UsageSource::Openai => {
-            let window = info.usage.primary.as_ref()?;
-            let reset = usage_delta(window.resets_at)
-                .map(|delta| format!(" (reset {delta})"))
-                .unwrap_or_default();
-            Some(Span::styled(
-                format!("Usage {}%{reset}", window.percent.round() as i64),
-                fg(DIM),
-            ))
+            let primary = usage_window(info.usage.primary.as_ref()?);
+            if matches!(app.screen, Screen::Prompt) && app.chat.conv.nodes.is_empty() {
+                if let Some(weekly) = &info.usage.secondary {
+                    let both = format!("hourly {primary} weekly {}", usage_window(weekly));
+                    if width(&both) <= available {
+                        return Some(Span::styled(both, fg(DIM)));
+                    }
+                }
+            }
+            Some(Span::styled(format!("usage {primary}"), fg(DIM)))
         }
     }
 }
@@ -718,20 +727,6 @@ fn footer(app: &App, w: usize) -> Line<'static> {
     if let Some(tps) = &app.chat.tps {
         parts.push(Span::styled(tps.clone(), dim));
     }
-    if let Some(usage) = usage_span(app) {
-        parts.push(usage);
-    }
-    if !app.server.gens.is_empty() {
-        parts.push(Span::styled(format!("{} running", app.server.gens.len()), dim));
-    }
-    let mut left: Vec<Span<'static>> = vec![];
-    for (i, part) in parts.into_iter().enumerate() {
-        if i > 0 {
-            left.push(Span::styled(" ", dim));
-        }
-        left.push(part);
-    }
-
     let sandbox = match app.selected_sandbox() {
         Some(s) if s.mode == SandboxMode::None => None,
         Some(s) => Some(match s.state {
@@ -775,8 +770,24 @@ fn footer(app: &App, w: usize) -> Line<'static> {
         .collect::<Vec<String>>()
         .join(" · ");
 
-    let lw: usize = left.iter().map(|s| width(&s.content)).sum();
     let rw = width(&right);
+    let usage_index = parts.len();
+    if !app.server.gens.is_empty() {
+        parts.push(Span::styled(format!("{} running", app.server.gens.len()), dim));
+    }
+    let reserved = parts.iter().map(|part| width(&part.content) + 1).sum::<usize>() + rw + 2;
+    if let Some(usage) = usage_span(app, w.saturating_sub(reserved)) {
+        parts.insert(usage_index, usage);
+    }
+    let mut left: Vec<Span<'static>> = vec![];
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            left.push(Span::styled(" ", dim));
+        }
+        left.push(part);
+    }
+
+    let lw: usize = left.iter().map(|s| width(&s.content)).sum();
     if lw + 2 + rw <= w {
         left.push(Span::raw(" ".repeat(w - lw - rw)));
         left.push(Span::styled(right, dim));
