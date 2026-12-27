@@ -7,12 +7,8 @@ end
 
 vim.filetype.add({
   pattern = {
-    [".*/templates/.*"] = function(path)
-      local chart = path:match("^(.*)/templates/")
-      if vim.fn.filereadable(chart .. "/Chart.yaml") == 1 then
-        return "helm"
-      end
-    end,
+    [".*/templates/.*%.ya?ml"] = "helm",
+    [".*/templates/.*%.tpl"] = "helm",
   },
 })
 
