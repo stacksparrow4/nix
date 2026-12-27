@@ -1,4 +1,4 @@
-{ inputs, ... }:
+{ inputs, self, ... }:
 
 {
   flake.modules.nixos.base =
@@ -11,6 +11,7 @@
     {
       imports = [
         inputs.home-manager.nixosModules.home-manager
+        self.modules.nixos.sops
       ];
 
       home-manager = {

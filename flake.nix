@@ -21,6 +21,10 @@
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
     noctalia.url = "github:noctalia-dev/noctalia/cachix";
+    sops-nix = {
+      url = "github:Mic92/sops-nix/031cadb3ecf121a36c6808fd920bc7475e4215e7";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     blink-cmp = {
       url = "github:saghen/blink.cmp";
@@ -49,9 +53,7 @@
     let
       inherit (nixpkgs.lib) hasPrefix lists;
       inherit (nixpkgs.lib.fileset) toList fileFilter;
-      mkImport =
-        path:
-        toList (fileFilter (f: f.hasExt "nix" && !(hasPrefix "_" f.name)) path);
+      mkImport = path: toList (fileFilter (f: f.hasExt "nix" && !(hasPrefix "_" f.name)) path);
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
       imports = lists.flatten [ (mkImport ./modules) ];
