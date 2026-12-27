@@ -39,5 +39,6 @@
       boot.kernel.sysctl."net.ipv4.ip_unprivileged_port_start" = 0;
 
       networking.networkmanager.enable = lib.mkDefault true;
+      networking.nftables.enable = true;
     };
 }
