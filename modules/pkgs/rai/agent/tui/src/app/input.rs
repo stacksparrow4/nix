@@ -168,6 +168,7 @@ impl App {
             Action::Abort => self.abort(),
             Action::CycleSandbox => self.cycle_sandbox(),
             Action::CycleThinking => self.cycle_thinking(),
+            Action::CycleModel => self.cycle_model(),
             Action::ToggleTools => {
                 self.chat.expanded = !self.chat.expanded;
                 self.chat.conv.clear_notices();

@@ -110,6 +110,7 @@ struct Net {
 pub struct Server {
     pub workspace: String,
     pub models: Vec<ModelInfo>,
+    scoped_models: Vec<String>,
     pub pins: HashMap<String, Pin>,
     pub gens: HashMap<String, Generation>,
     pub queues: HashMap<String, Vec<Queued>>,
@@ -332,6 +333,7 @@ impl App {
             server: Server {
                 workspace: String::new(),
                 models: vec![],
+                scoped_models: vec![],
                 pins: HashMap::new(),
                 gens: HashMap::new(),
                 queues: HashMap::new(),
@@ -540,6 +542,7 @@ impl App {
     pub fn on_hello(&mut self, hello: Hello) {
         self.server.workspace = hello.workspace;
         self.server.models = hello.models;
+        self.server.scoped_models = hello.scoped_models;
         self.server.pins = hello.pins;
         self.server.queues = hello.queues;
         self.server.goal = hello.goal;

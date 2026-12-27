@@ -58,6 +58,7 @@ struct ClientConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 struct UserConfig {
     default_model: Option<String>,
+    scoped_models: Vec<String>,
     default_hide_thinking: bool,
 }
 
@@ -121,6 +122,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
             },
             manager: config.manager,
             preferred_model: user.default_model,
+            scoped_models: user.scoped_models,
             default_hide_thinking: user.default_hide_thinking,
             allowed,
         },

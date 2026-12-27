@@ -54,6 +54,7 @@ pub struct RuntimeConfig {
     pub tools: Tools,
     pub manager: bool,
     pub preferred_model: Option<String>,
+    pub scoped_models: Vec<String>,
     pub default_hide_thinking: bool,
     pub allowed: Option<Vec<String>>,
 }
@@ -135,6 +136,7 @@ struct Inner {
     subagent: Agent,
     bridge: Bridge,
     preferred_model: Option<String>,
+    scoped_models: Vec<String>,
     default_hide_thinking: bool,
     allowed: Option<Vec<String>>,
     writer: Writer,
@@ -162,6 +164,7 @@ impl Runtime {
             tools,
             manager,
             preferred_model,
+            scoped_models,
             default_hide_thinking,
             allowed,
         } = config;
@@ -190,6 +193,7 @@ impl Runtime {
                 },
                 bridge,
                 preferred_model,
+                scoped_models,
                 default_hide_thinking,
                 allowed,
                 writer,
@@ -254,6 +258,10 @@ impl Runtime {
                     .find(|key| available(key))
                     .cloned()
             })
+    }
+
+    pub(crate) fn scoped_models(&self) -> &[String] {
+        &self.inner.scoped_models
     }
 
     pub fn default_hide_thinking(&self) -> bool {

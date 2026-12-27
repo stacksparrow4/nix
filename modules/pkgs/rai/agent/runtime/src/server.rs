@@ -90,6 +90,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
     let _ = out.send(ServerMsg::Hello(Hello {
         workspace: rt.workspace().to_string(),
         models: rt.models(),
+        scoped_models: rt.scoped_models().to_vec(),
         default_model: rt.default_model(),
         default_hide_thinking: rt.default_hide_thinking(),
         notices: rt.model_notices(),

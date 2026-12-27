@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rai_protocol::{
     CostChange, Daybreak, EndpointList, EndpointRow, INHERIT, LaunchParams, ModelInfo, OPENROUTER,
     Pin, Request, SandboxInfo, SandboxMode, SandboxState, SubagentModel, Thinking, UsageInfo,
@@ -320,6 +322,25 @@ impl App {
         }
     }
 
+    pub(super) fn cycle_model(&mut self) {
+        if self.server.scoped_models.is_empty() {
+            self.info("No scoped models configured. Set scopedModels in ~/.rai/config.json.");
+            return;
+        }
+        let current = self.settings.model.as_deref();
+        let Some(next) = next_scoped_model(
+            &self.server.scoped_models,
+            self.server.models.iter().map(ModelInfo::key),
+            current,
+        ) else {
+            self.info("No scoped models are available. Press ctrl+l to browse available models.");
+            return;
+        };
+        if Some(next) != current {
+            self.set_model(next.to_owned());
+        }
+    }
+
     pub(super) fn open_models(&mut self, target: ModelTarget) {
         if self.server.models.is_empty() {
             self.error("No models available");
@@ -582,4 +603,26 @@ impl App {
             None => None,
         }
     }
+}
+
+fn next_scoped_model<'a>(
+    scope: &'a [String],
+    available: impl Iterator<Item = String>,
+    current: Option<&str>,
+) -> Option<&'a str> {
+    let mut available: HashSet<_> = available.collect();
+    let mut scoped = scope
+        .iter()
+        .map(String::as_str)
+        .filter(|key| available.remove(*key));
+    let first = scoped.next()?;
+    if Some(first) != current {
+        let Some(current) = current else {
+            return Some(first);
+        };
+        if !scoped.any(|key| key == current) {
+            return Some(first);
+        }
+    }
+    scoped.next().or(Some(first))
 }
