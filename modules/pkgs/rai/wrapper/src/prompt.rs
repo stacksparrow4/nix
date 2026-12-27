@@ -74,6 +74,7 @@ fn guidelines(cwd: bool, notes: bool) -> Vec<String> {
 
     guidelines.push("When writing code, never use comments unless explicitly asked.");
     guidelines.push("Never test the code you wrote unless explicitly asked.");
+    guidelines.push("Never write tests or documentation for code unless explicitly asked.");
 
     guidelines.push(
         "When asking the user a question, only ask one question at a time. \
