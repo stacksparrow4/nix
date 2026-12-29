@@ -691,12 +691,10 @@ fn usage_span(app: &App, available: usize) -> Option<Span<'static>> {
         }
         UsageSource::Anthropic | UsageSource::Openai => {
             let primary = usage_window(info.usage.primary.as_ref()?);
-            if matches!(app.screen, Screen::Prompt) && app.chat.conv.nodes.is_empty() {
-                if let Some(weekly) = &info.usage.secondary {
-                    let both = format!("hourly {primary} weekly {}", usage_window(weekly));
-                    if width(&both) <= available {
-                        return Some(Span::styled(both, fg(DIM)));
-                    }
+            if let Some(weekly) = &info.usage.secondary {
+                let both = format!("hourly {primary} weekly {}", usage_window(weekly));
+                if width(&both) <= available {
+                    return Some(Span::styled(both, fg(DIM)));
                 }
             }
             Some(Span::styled(format!("usage {primary}"), fg(DIM)))
