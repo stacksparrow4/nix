@@ -352,6 +352,7 @@ impl Runtime {
             running.queue.push_back(Queued {
                 kind: QueueKind::Steer,
                 text: HANDOVER_PROMPT.to_string(),
+                images: vec![],
             });
             self.publish_queue(generation, running);
         }

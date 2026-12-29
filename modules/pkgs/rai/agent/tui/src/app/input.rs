@@ -51,6 +51,12 @@ impl App {
         }
     }
 
+    pub fn on_image(&mut self, result: Result<rai_protocol::ToolImage, &'static str>) {
+        if let Err(e) = result.and_then(|image| self.editor.paste_image(image)) {
+            self.error(e);
+        }
+    }
+
     pub fn on_paste(&mut self, text: String) {
         self.autosubmit = false;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -196,6 +202,7 @@ impl App {
             }
             Action::Dequeue => self.dequeue(),
             Action::NewLine => self.editor.insert("\n"),
+            Action::PasteImage => self.paste_image = true,
             Action::YankMessage => {
                 if let Some(text) = self.chat.conv.last_message() {
                     self.yank = Some(text);

@@ -1,4 +1,5 @@
 mod app;
+mod clipboard;
 mod commands;
 mod complete;
 mod conversation;
@@ -94,6 +95,9 @@ pub async fn run(
     let mut bar: Option<bool> = None;
 
     loop {
+        if std::mem::take(&mut app.paste_image) {
+            app.on_image(clipboard::image().await);
+        }
         app.tick();
         let drawn = draw(&mut screen, &mut app);
         app.flush();

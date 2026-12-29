@@ -45,6 +45,8 @@ pub enum ForkKind {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UserPayload {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bash: Option<UserBash>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -93,7 +95,27 @@ impl UserBash {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attachment {
+    pub offset: usize,
+    pub image: ToolImage,
+}
+
+impl Attachment {
+    pub fn label(index: usize) -> String {
+        format!("[Image #{}]", index + 1)
+    }
+
+    pub fn split<'a>(&self, text: &'a str, start: usize, index: usize) -> Option<(&'a str, usize)> {
+        let before = text.get(start..self.offset)?;
+        let label = Self::label(index);
+        text[self.offset..]
+            .starts_with(&label)
+            .then_some((before, self.offset + label.len()))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolImage {
     pub mime_type: String,
     pub data: String,

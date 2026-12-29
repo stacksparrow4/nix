@@ -282,10 +282,11 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         Request::Submit {
             parent,
             text,
+            images,
             launch,
             reset,
         } => Ok(Response::Submitted(
-            rt.submit(conn, parent, text, launch, reset).await?,
+            rt.submit(conn, parent, text, images, launch, reset).await?,
         )),
         Request::GoalStart {
             objective,
@@ -311,11 +312,7 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
         Request::GoalHandover => rt.goal_handover().map(|()| Response::Ok),
         Request::GoalCancel => rt.goal_cancel().map(|()| Response::Ok),
         Request::Abort { generation } => Ok(Response::Dequeued(rt.abort(&generation)?)),
-        Request::Queue {
-            generation,
-            kind,
-            text,
-        } => rt.queue(&generation, kind, text).map(|()| Response::Ok),
+        Request::Queue { generation, message } => rt.queue(&generation, message).map(|()| Response::Ok),
         Request::Dequeue { generation } => Ok(Response::Dequeued(rt.dequeue(&generation)?)),
         Request::Endpoints { model } => Ok(Response::Endpoints(EndpointList {
             rows: rt.endpoints(&model).await?,

@@ -76,8 +76,8 @@ enum Pending {
     EditResend,
     Attach,
     Restore,
-    Queue(String),
-    Submit { text: String, reset: bool },
+    Queue(Queued),
+    Submit { message: Queued, reset: bool },
     Endpoints,
     Usage,
     Pin,
@@ -319,6 +319,7 @@ pub struct App {
     autosubmit: bool,
     pub quit: bool,
     pub yank: Option<String>,
+    pub paste_image: bool,
 }
 
 impl App {
@@ -394,6 +395,7 @@ impl App {
             autosubmit,
             quit: false,
             yank: None,
+            paste_image: false,
         };
         if let Some(prompt) = startup.prompt {
             app.editor.set(&prompt);
@@ -473,18 +475,6 @@ impl App {
         self.viewed_generation()
             .and_then(|id| self.server.queues.get(&id))
             .map_or(&[], Vec::as_slice)
-    }
-
-    fn restore_queue(&mut self, queued: Vec<Queued>) {
-        if queued.is_empty() {
-            return;
-        }
-        let mut parts: Vec<String> = queued.into_iter().map(|q| q.text).collect();
-        let draft = self.editor.take();
-        if !draft.trim().is_empty() {
-            parts.push(draft);
-        }
-        self.editor.set(&parts.join("\n\n"));
     }
 
     fn dequeue(&mut self) {
@@ -686,8 +676,15 @@ impl App {
                 }
             }
             (Pending::EditResend, Ok(Response::Node(node))) => {
-                match node.as_ref().and_then(Node::user_text) {
-                    Some(text) => self.editor.set(text),
+                match node.and_then(|n| match n.body {
+                    rai_protocol::Body::User(user) => Some(user),
+                    _ => None,
+                }) {
+                    Some(user) => self.editor.prepend(vec![Queued {
+                        kind: QueueKind::Steer,
+                        text: user.text,
+                        images: user.images,
+                    }]),
                     None => self.error("Message no longer exists"),
                 }
             }
@@ -708,22 +705,17 @@ impl App {
                 self.on_completions(word, snap, items)
             }
             (Pending::Complete { .. }, Err(_)) => {}
-            (Pending::Restore, Ok(Response::Dequeued(queued))) => self.restore_queue(queued),
+            (Pending::Restore, Ok(Response::Dequeued(queued))) => self.editor.prepend(queued),
             (Pending::Goal | Pending::Submit { .. }, Ok(Response::Submitted(submitted))) => {
                 self.on_submitted(submitted)
             }
-            (Pending::Submit { text, reset }, Err(e)) => {
-                if self.editor.is_empty() {
-                    self.editor.set(&text);
-                }
+            (Pending::Submit { message, reset }, Err(e)) => {
+                self.editor.prepend(vec![message]);
                 self.chat.clear_next |= reset;
                 self.error(e);
             }
-            (Pending::Queue(text), Err(e)) => {
-                self.restore_queue(vec![Queued {
-                    kind: QueueKind::Steer,
-                    text,
-                }]);
+            (Pending::Queue(message), Err(e)) => {
+                self.editor.prepend(vec![message]);
                 self.error(e);
             }
             (_, Ok(Response::Ok)) => {}

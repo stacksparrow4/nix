@@ -7,9 +7,10 @@ pub use rai_ai::{
     UsageInfo, UsageSnapshot, UsageSource, UsageWindow, parse_percent, percentiles, routable,
 };
 pub use rai_tree::{
-    BashResult, Body, CACHE_TTL_MS, CacheMiss, ForkKind, Generation, GenerationState, Node, NodeId, NodeKind, NodeStatus,
-    NodeSummary, SandboxMode, SpawnRef, ToolResult, ToolState, ToolSummary, TurnPayload, UserBash,
-    UserPayload, cache_misses, context_percent, context_used, now_ms, one_line,
+    Attachment, BashResult, Body, CACHE_TTL_MS, CacheMiss, ForkKind, Generation, GenerationState,
+    Node, NodeId, NodeKind, NodeStatus, NodeSummary, SandboxMode, SpawnRef, ToolImage, ToolResult,
+    ToolState, ToolSummary, TurnPayload, UserBash, UserPayload, cache_misses, context_percent,
+    context_used, now_ms, one_line,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
@@ -35,6 +36,8 @@ pub enum Request {
     Submit {
         parent: Option<NodeId>,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Attachment>,
         #[serde(flatten)]
         launch: LaunchParams,
         #[serde(default)]
@@ -56,8 +59,8 @@ pub enum Request {
     Abort { generation: String },
     Queue {
         generation: String,
-        kind: QueueKind,
-        text: String,
+        #[serde(flatten)]
+        message: Queued,
     },
     Dequeue { generation: String },
     Endpoints { model: String },
@@ -95,6 +98,8 @@ pub enum QueueKind {
 pub struct Queued {
     pub kind: QueueKind,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Attachment>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

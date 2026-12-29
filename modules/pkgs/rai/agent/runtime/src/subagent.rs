@@ -63,6 +63,7 @@ impl Spawner for SubagentSpawner<'_> {
             parent_id: None,
             body: Body::User(UserPayload {
                 text: task.prompt.to_string(),
+                images: vec![],
                 bash: None,
                 reset: false,
             }),

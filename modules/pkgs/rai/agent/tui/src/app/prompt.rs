@@ -1,5 +1,5 @@
 use rai_protocol::{
-    Completion, NodeId, QueueKind, Request, SubagentLimit, SubagentModel, parse_percent,
+    Attachment, Completion, NodeId, QueueKind, Queued, Request, SubagentLimit, SubagentModel, parse_percent,
 };
 use ratatui::crossterm::event::KeyEvent;
 
@@ -25,10 +25,15 @@ pub struct PathMenu {
     pub selected: usize,
 }
 
-fn unescape_command(text: &str) -> &str {
-    text.strip_prefix(' ')
-        .filter(|t| t.starts_with('/'))
-        .unwrap_or(text)
+fn outgoing(message: &Queued) -> Queued {
+    let mut outgoing = message.clone();
+    if outgoing.text.starts_with(" /") {
+        outgoing.text.remove(0);
+        for attachment in &mut outgoing.images {
+            attachment.offset -= 1;
+        }
+    }
+    outgoing
 }
 
 impl App {
@@ -236,56 +241,70 @@ impl App {
             return;
         }
         let parent = self.stable_node();
-        if self.submit_to(parent, question.to_string(), false) {
+        if self.submit_to(parent, question.to_string(), vec![], false) {
             self.editor.take();
         }
     }
 
     pub(super) fn submit(&mut self, kind: QueueKind) {
-        let input = self.editor.text();
+        let (input, images) = match self.editor.message() {
+            Ok(message) => message,
+            Err(e) => return self.error(e),
+        };
         if input.trim().is_empty() {
             return;
         }
         if let Some(rest) = input.strip_prefix('/') {
+            if !images.is_empty() {
+                self.error("Slash commands cannot include images");
+                return;
+            }
             self.command(rest);
             return;
         }
         if self.chat.conv.spawned_by().is_none()
             && let Some(generation) = self.viewed_generation()
         {
-            let text = self.editor.take();
+            let message = Queued { kind, text: input, images };
             let request = Request::Queue {
                 generation,
-                kind,
-                text: unescape_command(&text).to_string(),
+                message: outgoing(&message),
             };
-            self.send(request, Pending::Queue(text));
+            self.editor.take();
+            self.send(request, Pending::Queue(message));
             return;
         }
         if !self.writable(true) {
             return;
         }
         let reset = self.chat.clear_next;
-        if self.submit_to(self.chat.cursor.clone(), input, reset) {
+        if self.submit_to(self.chat.cursor.clone(), input, images, reset) {
             self.chat.clear_next = false;
             self.editor.take();
         }
     }
 
-    fn submit_to(&mut self, parent: Option<NodeId>, text: String, reset: bool) -> bool {
+    fn submit_to(
+        &mut self,
+        parent: Option<NodeId>,
+        text: String,
+        images: Vec<Attachment>,
+        reset: bool,
+    ) -> bool {
         let Some(sandbox) = self.ready_sandbox() else {
             return false;
         };
         let Some(launch) = self.launch_params(sandbox) else {
             return false;
         };
-        let request = Request::Submit {
-            parent,
-            text: unescape_command(&text).to_string(),
-            launch,
-            reset,
-        };
-        self.send(request, Pending::Submit { text, reset });
+        if !images.is_empty() && self.current_model().is_some_and(|model| !model.images) {
+            self.error("This model does not support images; select another with Ctrl+L");
+            return false;
+        }
+        let message = Queued { kind: QueueKind::Steer, text, images };
+        let Queued { text, images, .. } = outgoing(&message);
+        let request = Request::Submit { parent, text, images, launch, reset };
+        self.send(request, Pending::Submit { message, reset });
         true
     }
 

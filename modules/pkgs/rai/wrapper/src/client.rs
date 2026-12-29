@@ -110,7 +110,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
     ];
 
     let status = Command::new("box")
-        .args(["--no-network", "--downgrade-term"])
+        .args(["--no-network", "--downgrade-term", "--clipboard"])
         .args(volumes.iter().flat_map(Volume::args))
         .arg("--")
         .arg(agent)

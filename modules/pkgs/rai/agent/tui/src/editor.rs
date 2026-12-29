@@ -1,3 +1,4 @@
+use rai_protocol::{Attachment, Queued, ToolImage};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     style::Style,
@@ -11,6 +12,16 @@ use crate::{
 
 const INDENT: &str = "  ";
 const MAX_COUNT: usize = 9999;
+const IMAGE_BASE: u32 = 0x100000;
+const IMAGE_SLOTS: usize = 65534;
+const MAX_ENCODED_IMAGES: usize = 32 * 1024 * 1024;
+
+fn literal(c: char) -> char {
+    match c {
+        '\u{100000}'..='\u{10fffd}' => char::REPLACEMENT_CHARACTER,
+        _ => c,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViMode {
@@ -93,6 +104,7 @@ enum Parse<T> {
 
 #[derive(Default)]
 pub struct Editor {
+    images: Vec<ToolImage>,
     text: Vec<char>,
     cursor: usize,
     mode: ViMode,
@@ -115,7 +127,7 @@ fn chars(s: &str) -> Vec<char> {
 
 fn printable(ev: &KeyEvent) -> Option<char> {
     match ev.code {
-        KeyCode::Char(c) if !ev.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => Some(c),
+        KeyCode::Char(c) if !ev.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => Some(literal(c)),
         _ => None,
     }
 }
@@ -336,8 +348,82 @@ fn text_object(t: &[char], off: usize, inner: bool, k: char, change: bool) -> Op
 }
 
 impl Editor {
-    pub fn text(&self) -> String {
-        self.text.iter().collect()
+    fn image(&self, c: char) -> Option<&ToolImage> {
+        self.images.get((c as u32).checked_sub(IMAGE_BASE)? as usize)
+    }
+
+    fn add_image(&mut self, image: ToolImage) -> char {
+        let marker = char::from_u32(IMAGE_BASE + self.images.len() as u32).unwrap();
+        self.images.push(image);
+        marker
+    }
+
+    pub fn paste_image(&mut self, image: ToolImage) -> Result<(), &'static str> {
+        let size = self.images.iter().map(|i| i.data.len()).sum::<usize>();
+        if size + image.data.len() > MAX_ENCODED_IMAGES || self.images.len() >= IMAGE_SLOTS {
+            return Err("Image history is full; submit or start a new prompt");
+        }
+        let marker = self.add_image(image);
+        let at = next_grapheme(&self.text, self.cursor).min(line_end(&self.text, self.cursor));
+        self.begin_change();
+        self.text.insert(at, marker);
+        self.cursor = at;
+        self.finish_change();
+        Ok(())
+    }
+
+    pub fn message(&self) -> Result<(String, Vec<Attachment>), &'static str> {
+        let mut text = String::new();
+        let mut images = Vec::new();
+        let mut size = 0;
+        for &c in &self.text {
+            if let Some(image) = self.image(c) {
+                size += image.data.len();
+                if size > MAX_ENCODED_IMAGES {
+                    return Err("Too many images in this prompt");
+                }
+                let offset = text.len();
+                text.push_str(&Attachment::label(images.len()));
+                images.push(Attachment { offset, image: image.clone() });
+            } else {
+                text.push(c);
+            }
+        }
+        Ok((text, images))
+    }
+
+    pub fn prepend(&mut self, messages: Vec<Queued>) {
+        if messages.is_empty() {
+            return;
+        }
+        let mut prefix = Vec::new();
+        for message in messages {
+            if !prefix.is_empty() {
+                prefix.extend(['\n', '\n']);
+            }
+            if !message.images.is_empty() && message.text.starts_with('/') {
+                prefix.push(' ');
+            }
+            let mut start = 0;
+            for (index, attachment) in message.images.into_iter().enumerate() {
+                if self.images.len() < IMAGE_SLOTS
+                    && let Some((before, end)) = attachment.split(&message.text, start, index)
+                {
+                    prefix.extend(before.chars().map(literal));
+                    prefix.push(self.add_image(attachment.image));
+                    start = end;
+                }
+            }
+            prefix.extend(message.text[start..].chars().map(literal));
+        }
+        if !self.text.iter().all(|c| c.is_whitespace()) {
+            prefix.extend(['\n', '\n']);
+            prefix.append(&mut self.text);
+        }
+        self.text = prefix;
+        self.cursor = self.text.len();
+        self.reset_history();
+        self.clamp_normal();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -364,19 +450,29 @@ impl Editor {
     }
 
     pub fn set(&mut self, text: &str) {
-        self.text = chars(text);
+        self.take();
+        self.text = text.chars().map(literal).collect();
         self.cursor = self.text.len();
-        self.reset_history();
         self.clamp_normal();
     }
 
-    pub fn take(&mut self) -> String {
+    pub fn take(&mut self) {
         self.cursor = 0;
         self.reset_history();
-        std::mem::take(&mut self.text).into_iter().collect()
+        self.text.clear();
+        if !self.images.is_empty() {
+            self.images.clear();
+            self.reg = Register::default();
+            self.last_change = None;
+            self.recording = None;
+        }
     }
 
     pub fn clear(&mut self) {
+        if self.text.is_empty() && !self.images.is_empty() {
+            self.take();
+            return;
+        }
         self.begin_change();
         self.text.clear();
         self.cursor = 0;
@@ -392,7 +488,7 @@ impl Editor {
     }
 
     fn insert_raw(&mut self, s: &str) {
-        self.splice(self.cursor, self.cursor, chars(s));
+        self.splice(self.cursor, self.cursor, s.chars().map(literal).collect());
     }
 
     fn splice(&mut self, start: usize, end: usize, with: Vec<char>) {
@@ -417,7 +513,7 @@ impl Editor {
         self.begin_change();
         self.recording = None;
         self.want_col = None;
-        self.splice(start, self.cursor, chars(s));
+        self.splice(start, self.cursor, s.chars().map(literal).collect());
     }
 
     pub fn enter_insert(&mut self) {
@@ -1083,7 +1179,7 @@ impl Editor {
             KeyCode::Char('a') if ctrl => self.cursor = line_start(t, c),
             KeyCode::Char('e') if ctrl => self.cursor = line_end(t, c),
             KeyCode::Char(ch) if !ctrl => {
-                self.text.insert(c, ch);
+                self.text.insert(c, literal(ch));
                 self.cursor += 1;
             }
             KeyCode::Tab => self.insert_raw(TAB),
@@ -1132,6 +1228,7 @@ impl Editor {
         let mut row_width = 0;
         let mut cursor = (0, 0);
         let mut offset = 0;
+        let mut image_index = 0;
         for line in self.text.split(|&c| c == '\n') {
             if line.is_empty()
                 && let Some(r) = sel
@@ -1146,7 +1243,12 @@ impl Editor {
                     cursor = (rows.len(), row_width);
                 }
                 let (shown, n) = if c == '\t' { (' ', TAB.len()) } else { (c, 1) };
-                let w = char_width(shown) * n;
+                let label = self.image(c).map(|_| {
+                    let label = Attachment::label(image_index);
+                    image_index += 1;
+                    label
+                });
+                let w = label.as_ref().map_or(char_width(shown) * n, |s| s.len().min(width));
                 if row_width + w > width {
                     rows.push(group(&std::mem::take(&mut row)));
                     row_width = 0;
@@ -1154,7 +1256,11 @@ impl Editor {
                         cursor = (rows.len(), 0);
                     }
                 }
-                row.extend(std::iter::repeat_n((shown, style(o)), n));
+                if let Some(label) = label {
+                    row.extend(label.chars().take(w).map(|ch| (ch, style(o))));
+                } else {
+                    row.extend(std::iter::repeat_n((shown, style(o)), n));
+                }
                 row_width += w;
             }
             if offset + line.len() == self.cursor {

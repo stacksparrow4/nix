@@ -25,7 +25,7 @@ use rai_protocol::{
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
-    Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store,
+    Attachment, Body, ForkKind, Generation, GenerationState, Node, NodeId, NodeStatus, SandboxMode, Store,
     UserBash, UserPayload, context_percent, new_id, now_ms,
 };
 use tokio::sync::{Notify, broadcast};
@@ -64,6 +64,7 @@ struct Running {
     cancel: CancellationToken,
     queue: VecDeque<Queued>,
     accepting: bool,
+    accepts_images: bool,
     conn: ConnId,
     subagent_limit: SubagentLimit,
 }
@@ -96,6 +97,7 @@ struct Launch {
 struct NewGen {
     parent: Option<NodeId>,
     text: String,
+    images: Vec<Attachment>,
     fork_kind: Option<ForkKind>,
     queue: VecDeque<Queued>,
     reset: bool,
@@ -106,6 +108,7 @@ impl NewGen {
         NewGen {
             parent,
             text,
+            images: vec![],
             fork_kind: None,
             queue: VecDeque::new(),
             reset: false,
@@ -473,10 +476,19 @@ impl Runtime {
         conn: ConnId,
         parent: Option<NodeId>,
         text: String,
+        images: Vec<Attachment>,
         params: LaunchParams,
         reset: bool,
     ) -> Result<Submitted, String> {
         let launch = self.launch(conn, &params)?;
+        if !images.is_empty() {
+            if !launch.main.model.images {
+                return Err("This model does not support images".into());
+            }
+            if UserBash::parse(&text).is_some() {
+                return Err("Shell commands cannot include images".into());
+            }
+        }
         let notice = match launch.mode {
             SandboxMode::Session => self.other_session(parent.clone(), &launch.sandbox_id).await,
             _ => None,
@@ -484,6 +496,7 @@ impl Runtime {
         self.cancel_goal_for_parent(parent.as_ref());
         let request = NewGen {
             reset,
+            images,
             ..NewGen::new(parent, text)
         };
         let started = self.start_generation(request, &launch).await?;
@@ -560,6 +573,7 @@ impl Runtime {
         let NewGen {
             parent,
             text,
+            images,
             fork_kind,
             queue,
             reset,
@@ -576,7 +590,7 @@ impl Runtime {
                 Node {
                     id: id.clone(),
                     parent_id: parent,
-                    body: Body::User(UserPayload { text, bash, reset }),
+                    body: Body::User(UserPayload { text, images, bash, reset }),
                     status,
                     stop_reason: None,
                     exchange_root_id: id.clone(),
@@ -612,6 +626,7 @@ impl Runtime {
                     cancel: cancel.clone(),
                     queue,
                     accepting: true,
+                    accepts_images: launch.main.model.images,
                     conn: launch.conn,
                     subagent_limit: launch.subagent_limit,
                 });
@@ -657,20 +672,21 @@ impl Runtime {
         Ok(self.drain_queue(generation, running))
     }
 
-    pub fn queue(&self, generation: &str, kind: QueueKind, text: String) -> Result<(), String> {
-        if text.trim().is_empty() {
+    pub fn queue(&self, generation: &str, message: Queued) -> Result<(), String> {
+        if message.text.trim().is_empty() {
             return Err("Cannot queue an empty message".to_string());
         }
-        if UserBash::parse(&text).is_some() {
+        if UserBash::parse(&message.text).is_some() {
             return Err("Shell commands cannot be queued".to_string());
         }
         let mut state = self.state();
-        if !state.gens.get(generation).is_some_and(|r| r.accepting) {
-            return Err(NOT_RUNNING.to_string());
+        let running = state.gens.get(generation).filter(|r| r.accepting).ok_or(NOT_RUNNING)?;
+        if !message.images.is_empty() && !running.accepts_images {
+            return Err("The running model does not support images".into());
         }
         self.cancel_goal_locked(&mut state, generation);
         let running = state.gens.get_mut(generation).ok_or(NOT_RUNNING)?;
-        running.queue.push_back(Queued { kind, text });
+        running.queue.push_back(message);
         self.publish_queue(generation, running);
         Ok(())
     }
@@ -814,6 +830,7 @@ impl Runtime {
             let request = NewGen {
                 fork_kind: Some(ForkKind::Tail),
                 queue,
+                images: queued.images,
                 ..NewGen::new(Some(leaf), queued.text)
             };
             let chained = match self.start_generation(request, &launch).await {

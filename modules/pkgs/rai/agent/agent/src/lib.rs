@@ -171,19 +171,42 @@ enum StreamEnd {
     Error(String),
 }
 
-fn build_messages(path: &[Node]) -> Vec<Value> {
+fn user_content(user: &UserPayload, images: bool) -> Value {
+    if user.images.is_empty() || !images {
+        return Value::String(user.text.clone());
+    }
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    for (index, attachment) in user.images.iter().enumerate() {
+        let Some((before, end)) = attachment.split(&user.text, start, index) else {
+            continue;
+        };
+        if !before.is_empty() {
+            blocks.push(json!({"type": "text", "text": before}));
+        }
+        let image = &attachment.image;
+        blocks.push(json!({"type": "image", "data": image.data, "mimeType": image.mime_type}));
+        start = end;
+    }
+    if start < user.text.len() {
+        blocks.push(json!({"type": "text", "text": &user.text[start..]}));
+    }
+    Value::Array(blocks)
+}
+
+fn build_messages(path: &[Node], images: bool) -> Vec<Value> {
     let mut messages = vec![];
     for node in path {
         match &node.body {
             Body::User(u) => {
-                let text = match &u.bash {
+                let content = match &u.bash {
                     Some(bash) if bash.exclude => continue,
-                    Some(bash) => bash::context(bash),
-                    None => u.text.clone(),
+                    Some(bash) => Value::String(bash::context(bash)),
+                    None => user_content(u, images),
                 };
                 messages.push(json!({
                     "role": "user",
-                    "content": text,
+                    "content": content,
                     "timestamp": node.created_at,
                 }));
             }
@@ -279,7 +302,7 @@ impl Agent {
 
             let context = json!({
                 "systemPrompt": system_prompt,
-                "messages": build_messages(&path),
+                "messages": build_messages(&path, model.model.images),
                 "tools": self.tools.definitions(host.goal_tool(), &model.model),
             });
 
@@ -386,6 +409,7 @@ impl Agent {
                         parent_id: Some(leaf.clone()),
                         body: Body::User(UserPayload {
                             text: FINALIZE_PROMPT.to_string(),
+                            images: vec![],
                             bash: None,
                             reset: false,
                         }),
