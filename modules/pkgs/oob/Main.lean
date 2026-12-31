@@ -28,7 +28,11 @@ structure Interaction where
   timestamp : Timestamp
   deriving FromJson
 
-def Interaction.render (i : Interaction) : IO Unit := do
+def Interaction.parse (s : String) : Except String Interaction := do
+  let j ← Json.parse s
+  fromJson? j
+
+def Interaction.render (i : Interaction) : IO String := do
   let tzRules ← Database.defaultGetLocalZoneRules
   let renderedTimestamp := (DateTime.ofTimestamp i.timestamp tzRules).format "uuuu-MM-dd HH:mm:ss"
   let colouredTimestamp := colourByHash i.timestamp.toSecondsSinceUnixEpoch.val renderedTimestamp
@@ -36,7 +40,7 @@ def Interaction.render (i : Interaction) : IO Unit := do
   let content := match i.protocol with
     | "dns" => rgb 100 100 100 header
     | _ => s!"{header}\n{i.«raw-request».trimAsciiEnd}"
-  IO.println s!"{colouredTimestamp} {content}"
+  return s!"{colouredTimestamp} {content}"
 
 def main : IO UInt32 := do
   let (child, hookUrl) : (IO.Process.Child _) × String ← IO.FS.withTempFile fun _ fp => do
@@ -63,9 +67,7 @@ def main : IO UInt32 := do
     let line ← child.stdout.getLine
     if line.isEmpty then
       break
-    let interactionJson ← IO.ofExcept <| Json.parse line
-    let interaction : Interaction ← IO.ofExcept <| fromJson? interactionJson
-    interaction.render
+    let interaction ← IO.ofExcept <| Interaction.parse line
+    IO.println (← interaction.render)
 
-  let exitCode ← child.wait
-  return exitCode
+  child.wait
