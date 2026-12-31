@@ -37,7 +37,7 @@
     };
     pwnproxy = {
       url = "github:stacksparrow4/pwnproxy?ref=main";
-      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.nixpkgs.url = "github:nixos/nixpkgs/a799d3e3886da994fa307f817a6bc705ae538eeb";
     };
     autorize = {
       url = "github:stacksparrow4/autorize?ref=main";
