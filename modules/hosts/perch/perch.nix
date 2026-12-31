@@ -11,6 +11,7 @@
       (moduleWithSystem (
         { self', ... }:
         {
+          pkgs,
           pkgsUnstable,
           lib,
           ...
@@ -110,6 +111,9 @@
           networking.hostName = "perch";
 
           networking.networkmanager.wifi.backend = "iwd";
+          networking.wireless.iwd.package = pkgs.iwd.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ lib.optional (old.version == "3.12") ./iwd-hmac-prechecks.patch;
+          });
 
           services.upower.enable = true;
 
