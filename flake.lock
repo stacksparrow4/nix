@@ -121,6 +121,27 @@
         "type": "github"
       }
     },
+    "ncro": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs-unstable"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798156952,
+        "narHash": "sha256-W0ktFQ/i5jd38kFHSy1Q2BlSSnXmc3tKWtcn4OewK/U=",
+        "owner": "manic-systems",
+        "repo": "ncro",
+        "rev": "24ff8434280bcc430eea8f18437e9952e74e2d7e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "manic-systems",
+        "ref": "v2.5.0",
+        "repo": "ncro",
+        "type": "github"
+      }
+    },
     "nix-flatpak": {
       "locked": {
         "lastModified": 1790428548,
@@ -373,6 +394,7 @@
         "blink-cmp": "blink-cmp",
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
+        "ncro": "ncro",
         "nix-flatpak": "nix-flatpak",
         "nixos-apple-silicon": "nixos-apple-silicon",
         "nixpkgs": "nixpkgs_2",

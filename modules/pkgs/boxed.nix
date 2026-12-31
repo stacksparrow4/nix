@@ -186,7 +186,12 @@
             ];
             shareCwd = true;
             network = true;
-            prog = "${pkgs.nuclei}/bin/nuclei -ud /home/sprrw/.local/nuclei-templates -duc";
+            prog = "${pkgs.nuclei}/bin/nuclei";
+            args = [
+              "-ud"
+              "/home/sprrw/.local/nuclei-templates"
+              "-duc"
+            ];
           };
 
         sqlmap = self'.wrappers.mkSandbox {

@@ -20,6 +20,10 @@
       url = "github:earendil-works/pi/641a09f973c9d821df4571d0228372fe326bd954";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
+    ncro = {
+      url = "github:manic-systems/ncro/v2.5.0";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
     noctalia.url = "github:noctalia-dev/noctalia/cachix";
     sops-nix = {
       url = "github:Mic92/sops-nix/031cadb3ecf121a36c6808fd920bc7475e4215e7";

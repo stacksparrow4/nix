@@ -1,12 +1,18 @@
 {
   perSystem =
-    { pkgs, self',  ... }:
+    {
+      pkgs,
+      self',
+      lib,
+      ...
+    }:
     {
       wrappers.mkSandbox =
         {
           name,
           outsideBeforeScript ? "",
           prog, # path to the program. Will be called with forwarded arguments
+          args ? [ ],
           shareCwd ? false,
           sharedPaths ? [ ], # { hostPath, boxPath, ro ? false, type = "dir"|"file", needsCreate ? true }. Can contain shell characters such as $() but will be wrapped in double quotes
           downgradeTerm ? false, # sets term to xterm-256color for tools that don't support terminfo
@@ -51,7 +57,7 @@
                 ++ (if x11 then [ "--x11" ] else [ ])
                 ++ (if roDotGit then [ "--ro-git" ] else [ ])
               )}
-              -- ${prog} "$@"
+              -- ${lib.escapeShellArgs ([ prog ] ++ args)} "$@"
           '';
         };
     };

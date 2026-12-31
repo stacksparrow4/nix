@@ -1,4 +1,4 @@
-{ inputs, ... }:
+{ inputs, self, ... }:
 
 {
   flake.modules.nixos.nix-config =
@@ -7,6 +7,11 @@
       nixpkgsConfig = import ../../nixpkgs-config.nix;
     in
     {
+      imports = [ self.modules.nixos.ncro ];
+
+      sprrw.ncro.extraCaches."https://noctalia.cachix.org" =
+        "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4=";
+
       nix.settings = {
         experimental-features = [
           "nix-command"
@@ -14,13 +19,6 @@
         ];
 
         builders-use-substitutes = true;
-
-        extra-substituters = [
-          "https://noctalia.cachix.org"
-        ];
-        extra-trusted-public-keys = [
-          "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4="
-        ];
       };
 
       nixpkgs.config = nixpkgsConfig;

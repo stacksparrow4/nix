@@ -113,12 +113,8 @@
 
           services.upower.enable = true;
 
-          nix.settings = {
-            extra-substituters = [ "https://nix-community.cachix.org" ];
-            extra-trusted-public-keys = [
-              "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
-            ];
-          };
+          sprrw.ncro.extraCaches."https://nix-community.cachix.org" =
+            "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=";
 
           system.stateVersion = "26.11";
         }
