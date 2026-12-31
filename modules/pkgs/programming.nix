@@ -25,7 +25,6 @@
         mariadb
 
         dotnet-sdk
-        roslyn-ls
 
         go
         gopls
