@@ -2,29 +2,36 @@ import Lean
 import Std.Time
 
 open Lean
+open Std.Time
 
 def rgb (r g b : UInt8) (text : String) : String :=
   s!"\x1b[38;2;{r};{g};{b}m{text}\x1b[0m"
 
-def colorByHash [Hashable α] (hashable : α) (text : String) : String :=
-  let h := hash hashable
+def colourByHash [Hashable α] (hashable : α) (text : String) : String :=
+  let h := mixHash (hash hashable) 0x9e3779b97f4a7c15
   let getColAtOffset (offset : UInt64) : UInt8 :=
     ((h >>> offset).toUInt8 &&& 0b111_1111) + 128
   rgb (getColAtOffset 0) (getColAtOffset 7) (getColAtOffset 14) text
 
-instance : FromJson Std.Time.Timestamp where
+instance : FromJson Timestamp where
   fromJson? j := do
     let s ← j.getStr?
     let s := match s.splitOn "." with
       | [base, _] => s!"{base}Z"
       | _ => s
-    return (← Std.Time.DateTime.fromISO8601String s).toTimestamp
+    return (← DateTime.fromISO8601String s).toTimestamp
 
 structure Interaction where
-    protocol : String
-    «remote-address» : String
-    timestamp : Std.Time.Timestamp
-    deriving FromJson, Repr
+  protocol : String
+  «remote-address» : String
+  timestamp : Timestamp
+  deriving FromJson
+
+def Interaction.render (i : Interaction) : IO Unit := do
+  let tzRules ← Database.defaultGetLocalZoneRules
+  let renderedTimestamp := (DateTime.ofTimestamp i.timestamp tzRules).format "uuuu-MM-dd hh:mm:ss aa"
+  let colouredTimestamp := colourByHash i.timestamp.toSecondsSinceUnixEpoch.val renderedTimestamp
+  IO.println s!"{colouredTimestamp} - {i.protocol} (from {i.«remote-address»})"
 
 def main : IO UInt32 := do
   let (child, hookUrl) : (IO.Process.Child _) × String ← IO.FS.withTempFile fun _ fp => do
@@ -53,7 +60,7 @@ def main : IO UInt32 := do
       break
     let interactionJson ← IO.ofExcept <| Json.parse line
     let interaction : Interaction ← IO.ofExcept <| fromJson? interactionJson
-    IO.println s!"Timestamp {colorByHash interaction.timestamp.toSecondsSinceUnixEpoch.val s!"{repr interaction}"}"
+    interaction.render
 
   let exitCode ← child.wait
   return exitCode

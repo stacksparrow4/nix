@@ -2,22 +2,28 @@
   perSystem =
     {
       pkgsUnstable,
-      lib,
       self',
       ...
     }:
+    let
+      oob = pkgsUnstable.buildLakePackage {
+        pname = "oob";
+        version = "0.1.0";
+        src = ./.;
+      };
+      wrapped = pkgsUnstable.writeShellApplication {
+        name = "oob";
+        runtimeInputs = [ self'.packages.interactsh-unboxed ];
+        text = ''
+          exec ${oob}/bin/oob "$@"
+        '';
+      };
+    in
     {
       packages.oob2 = self'.wrappers.mkSandbox {
         name = "oob";
         network = true;
-        prog = "${
-          pkgsUnstable.buildLakePackage {
-            pname = "oob";
-            version = "0.1.0";
-            src = ./.;
-            runtimeInputs = [ self'.packages.interactsh-unboxed ];
-          }
-        }/bin/oob";
+        prog = "${wrapped}/bin/oob";
       };
     };
 }
