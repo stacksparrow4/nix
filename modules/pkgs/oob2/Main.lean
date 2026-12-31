@@ -24,14 +24,19 @@ instance : FromJson Timestamp where
 structure Interaction where
   protocol : String
   «remote-address» : String
+  «raw-request» : String
   timestamp : Timestamp
   deriving FromJson
 
 def Interaction.render (i : Interaction) : IO Unit := do
   let tzRules ← Database.defaultGetLocalZoneRules
-  let renderedTimestamp := (DateTime.ofTimestamp i.timestamp tzRules).format "uuuu-MM-dd hh:mm:ss aa"
+  let renderedTimestamp := (DateTime.ofTimestamp i.timestamp tzRules).format "uuuu-MM-dd HH:mm:ss"
   let colouredTimestamp := colourByHash i.timestamp.toSecondsSinceUnixEpoch.val renderedTimestamp
-  IO.println s!"{colouredTimestamp} - {i.protocol} (from {i.«remote-address»})"
+  let header := s!"{i.protocol} (from {i.«remote-address»})"
+  let content := match i.protocol with
+    | "dns" => rgb 100 100 100 header
+    | _ => s!"{header}\n{i.«raw-request».trimAsciiEnd}"
+  IO.println s!"{colouredTimestamp} {content}"
 
 def main : IO UInt32 := do
   let (child, hookUrl) : (IO.Process.Child _) × String ← IO.FS.withTempFile fun _ fp => do
