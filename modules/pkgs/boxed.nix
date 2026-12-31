@@ -231,13 +231,6 @@
           prog = "${pkgs.naabu}/bin/naabu";
         };
 
-        clairvoyance = self'.wrappers.mkSandbox {
-          name = "clairvoyance";
-          shareCwd = true;
-          network = true;
-          prog = "${pkgs.clairvoyance}/bin/clairvoyance";
-        };
-
         sourcemapper = self'.wrappers.mkSandbox {
           name = "sourcemapper";
           shareCwd = true;

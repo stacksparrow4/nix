@@ -58,7 +58,6 @@
         ruby
 
         pkgsUnstable.lean4
-        (coqPackages.coq.withPackages (p: [ p.stdlib ]))
       ];
     };
   };

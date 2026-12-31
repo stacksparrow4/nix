@@ -33,8 +33,8 @@
     in
     {
       packages = {
-        mingw32-gcc = buildWindowsGccWrapper pkgs.pkgsCross.mingw32.buildPackages.gcc;
-        mingwW64-gcc = buildWindowsGccWrapper pkgs.pkgsCross.mingwW64.buildPackages.gcc;
+        mingw32-gcc = buildWindowsGccWrapper pkgs.pkgsCross.mingw-msvcrt-i686.buildPackages.gcc;
+        mingwW64-gcc = buildWindowsGccWrapper pkgs.pkgsCross.mingw-msvcrt-x86_64.buildPackages.gcc;
       };
     };
 }

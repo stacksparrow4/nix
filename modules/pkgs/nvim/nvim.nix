@@ -74,7 +74,6 @@
               trouble-nvim
               conform-nvim
               lean-nvim
-              Coqtail
               inputs'.nvim-http-client.packages.default
             ]
             ++ additionalPlugins

@@ -21,7 +21,6 @@
           impacket-sandboxed
           kerbrute
           krbrelayx
-          netexec
           pygpoabuse
           rusthound-ce
         ]);

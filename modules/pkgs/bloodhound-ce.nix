@@ -5,10 +5,9 @@
       self',
       ...
     }:
-    let
-      mkBloodhoundCE =
-        impacket:
-        pkgs.python3Packages.buildPythonPackage rec {
+    {
+      packages = rec {
+        bloodhound-ce-unboxed = pkgs.python3Packages.buildPythonPackage rec {
           pname = "bloodhound-ce";
           version = "1.8.0";
           pyproject = true;
@@ -27,22 +26,16 @@
               ldap3
               pycryptodome
             ])
-            ++ [ impacket ];
+            ++ [ pkgs.python3Packages.impacket ];
 
           doCheck = false;
         };
-    in
-    {
-      packages = rec {
-        bloodhound-ce-unboxed = mkBloodhoundCE pkgs.python3Packages.impacket;
         bloodhound-ce = self'.wrappers.mkSandbox {
           name = "bloodhound-ce";
           shareCwd = true;
           network = true;
           prog = "${bloodhound-ce-unboxed}/bin/bloodhound-ce-python";
         };
-
-        bloodhound-ce-netexec-unboxed = mkBloodhoundCE self'.packages.netexec-impacket;
       };
     };
 }

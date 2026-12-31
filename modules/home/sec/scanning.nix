@@ -19,7 +19,6 @@
           shortscan
           gau
           naabu
-          clairvoyance
           sourcemapper
           subfinder
           smuggler
