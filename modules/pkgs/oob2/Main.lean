@@ -1,35 +1,40 @@
 import Lean
+import Std.Time
 
 open Lean
 
--- instance : FromJson Std.Time.Timestamp where
---   fromJson? := fun j => ((do
---     let s ← j.getStr?.toOption
---     let [date, time] := s.splitOn "T" | none
---     let [year, month, day] := date.splitOn "-" | none
---     let [time, ""] := time.splitOn "Z" | none
---     let [hour, minute, second] := time.splitOn ":" | none
---     return {
---       year   := ← year.toNat?
---       month  := ← month.toNat?
---       day    := ← day.toNat?
---       hour   := ← hour.toNat?
---       minute := ← minute.toNat?
---       second := ← second.toNat?
---     }
---   ) : Option Std.Time.Timestamp).elim (.error "invalid timestamp") .ok
+def rgb (r g b : UInt8) (text : String) : String :=
+  s!"\x1b[38;2;{r};{g};{b}m{text}\x1b[0m"
+
+def colorByHash [Hashable α] (hashable : α) (text : String) : String :=
+  let h := hash hashable
+  let getColAtOffset (offset : UInt64) : UInt8 :=
+    ((h >>> offset).toUInt8 &&& 0b111_1111) + 128
+  rgb (getColAtOffset 0) (getColAtOffset 7) (getColAtOffset 14) text
+
+instance : FromJson Std.Time.Timestamp where
+  fromJson? j := do
+    let s ← j.getStr?
+    let s := match s.splitOn "." with
+      | [base, _] => s!"{base}Z"
+      | _ => s
+    return (← Std.Time.DateTime.fromISO8601String s).toTimestamp
 
 structure Interaction where
     protocol : String
     «remote-address» : String
-    timestamp : String
-    deriving FromJson, ToJson, Repr
+    timestamp : Std.Time.Timestamp
+    deriving FromJson, Repr
 
 def main : IO UInt32 := do
   let (child, hookUrl) : (IO.Process.Child _) × String ← IO.FS.withTempFile fun _ fp => do
     let child ← IO.Process.spawn {
       cmd := "interactsh-client",
-      args := #["-json", "-ps", "-psf", fp.toString],
+      args := #[
+        "-json",
+        "-payload-store", "-payload-store-file", fp.toString,
+        "-poll-interval", "1"
+      ],
       stdout := .piped
       stderr := .null
     }
@@ -48,7 +53,7 @@ def main : IO UInt32 := do
       break
     let interactionJson ← IO.ofExcept <| Json.parse line
     let interaction : Interaction ← IO.ofExcept <| fromJson? interactionJson
-    IO.println s!"{repr interaction}"
+    IO.println s!"Timestamp {colorByHash interaction.timestamp.toSecondsSinceUnixEpoch.val s!"{repr interaction}"}"
 
   let exitCode ← child.wait
   return exitCode
