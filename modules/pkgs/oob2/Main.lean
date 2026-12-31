@@ -2,6 +2,23 @@ import Lean
 
 open Lean
 
+-- instance : FromJson Std.Time.Timestamp where
+--   fromJson? := fun j => ((do
+--     let s ← j.getStr?.toOption
+--     let [date, time] := s.splitOn "T" | none
+--     let [year, month, day] := date.splitOn "-" | none
+--     let [time, ""] := time.splitOn "Z" | none
+--     let [hour, minute, second] := time.splitOn ":" | none
+--     return {
+--       year   := ← year.toNat?
+--       month  := ← month.toNat?
+--       day    := ← day.toNat?
+--       hour   := ← hour.toNat?
+--       minute := ← minute.toNat?
+--       second := ← second.toNat?
+--     }
+--   ) : Option Std.Time.Timestamp).elim (.error "invalid timestamp") .ok
+
 structure Interaction where
     protocol : String
     «remote-address» : String
