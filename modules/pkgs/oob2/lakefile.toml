@@ -1,0 +1,10 @@
+name = "oob"
+version = "0.1.0"
+defaultTargets = ["oob"]
+
+[[lean_lib]]
+name = "Oob"
+
+[[lean_exe]]
+name = "oob"
+root = "Main"
