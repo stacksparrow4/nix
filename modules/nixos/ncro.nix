@@ -13,7 +13,7 @@
       listen = "127.0.0.1:5757";
       sandbox = self'.wrappers.mkSandbox {
         name = "ncro";
-        prog = "${inputs.ncro.packages.${system}.default.outPath}/bin/ncro";
+        prog = "${inputs.ncro.packages.${system}.default}/bin/ncro";
         network = true;
         sharedPaths = [
           {
@@ -26,10 +26,8 @@
       extraCaches = config.sprrw.ncro.extraCaches;
       settings = (pkgs.formats.toml { }).generate "ncro.toml" {
         server = { inherit listen; };
-        cache.db_path = "/var/lib/ncro/routes.db";
         logging = {
           level = "warn";
-          timestamps = false;
         };
         upstreams = [
           {
@@ -63,10 +61,8 @@
             ExecStart = "${sandbox}/bin/ncro --config ${settings}";
             DynamicUser = true;
             StateDirectory = "ncro";
-            StateDirectoryMode = "0700";
             Restart = "on-failure";
             RestartSec = "5s";
-            LimitNOFILE = 65536;
           };
         };
       };

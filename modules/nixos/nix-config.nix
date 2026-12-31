@@ -9,8 +9,12 @@
     {
       imports = [ self.modules.nixos.ncro ];
 
-      sprrw.ncro.extraCaches."https://noctalia.cachix.org" =
-        "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4=";
+      sprrw.ncro.extraCaches = {
+        "https://noctalia.cachix.org" =
+          "noctalia.cachix.org-1:pCOR47nnMEo5thcxNDtzWpOxNFQsBRglJzxWPp3dkU4=";
+        "https://nix-community.cachix.org" =
+          "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=";
+      };
 
       nix.settings = {
         experimental-features = [
