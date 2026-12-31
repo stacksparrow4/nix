@@ -20,7 +20,7 @@
       };
     in
     {
-      packages.oob2 = self'.wrappers.mkSandbox {
+      packages.oob = self'.wrappers.mkSandbox {
         name = "oob";
         network = true;
         prog = "${wrapped}/bin/oob";
