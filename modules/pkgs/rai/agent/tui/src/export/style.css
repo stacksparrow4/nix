@@ -1,0 +1,52 @@
+:root {
+  color-scheme: dark;
+  background: #101010;
+  color: #c6c6c6;
+  font: 16px/1.65 system-ui, sans-serif;
+  --mono: ui-monospace, 'Cascadia Code', monospace;
+  --muted: #949494;
+  --line: #323437;
+}
+* { box-sizing: border-box }
+body { margin: 0 }
+main { width: min(100%, 56rem); margin: auto; padding: 2rem 1rem 5rem; overflow-wrap: anywhere }
+main > h1 { font: bold 1.4rem var(--mono); color: #adadf3; padding: 0 1rem 1.3rem; border-bottom: 1px solid var(--line) }
+main > h1 span { font: normal .9rem var(--mono); color: var(--muted) }
+article { padding: 1rem; margin: 1rem 0; border-radius: .7rem }
+article > :last-child { margin-bottom: 0 }
+.user { background: #1c1c1c; border-left: 3px solid #79dac8 }
+header, footer, .reset { font: .79rem/1.6 var(--mono); color: var(--muted) }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .9rem; margin-bottom: .9rem }
+header strong { color: #adadf3; font-size: .95rem }
+.user header strong, li::marker { color: #79dac8 }
+time, button { margin-left: auto }
+footer { margin-top: 1rem }
+.reset { text-align: center; border-block: 1px solid var(--line); padding: .4rem }
+article :is(h1,h2,h3,h4,h5,h6) { color: #cf87e8; line-height: 1.3 }
+a { color: #8cc85f; text-underline-offset: .2em }
+img { display: block; max-width: 100%; margin: 1rem auto; border-radius: .4rem }
+blockquote { border-left: 3px solid #626262; margin-inline: 0; padding-left: 1rem; color: #b2b2b2 }
+table { border-collapse: collapse; display: block; overflow-x: auto }
+th, td { border: 1px solid var(--line); padding: .4rem .7rem }
+th { background: #212121; text-align: left }
+hr { border: none; border-top: 1px solid var(--line) }
+code, summary, button { font: .87rem/1.55 var(--mono) }
+code { color: #c6c684; background: #212121; padding: .12em .3em; border-radius: .2rem }
+section, details { border: 1px solid var(--line); border-radius: .45rem; margin: .8rem 0; background: #151515 }
+section header { align-items: center; padding: .35rem .8rem; margin: 0; background: #212121 }
+button { border: 0; color: #adadf3; background: transparent; cursor: pointer }
+button:hover { color: white }
+pre { margin: 0; padding: .9rem; overflow: auto; tab-size: 4 }
+pre code { padding: 0; color: #c6c6c6; background: none }
+details { padding-inline: .8rem }
+summary { cursor: pointer; padding: .55rem .8rem; margin-inline: -.8rem; border-radius: .4rem }
+.thinking { color: #b2b2b2 }
+.tool summary { background: #1a352b; color: #79dac8 }
+.error summary { background: #3a2226 }
+.error { color: #ff5d5d }
+@media (max-width: 36rem) {
+  main { padding: 1rem .4rem }
+  article { padding: .75rem }
+  time { width: 100% }
+  ul, ol { padding-left: 1.4rem }
+}

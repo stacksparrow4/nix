@@ -90,6 +90,10 @@ fn check_snapshot(workspace: &Workspace, project: &Project) -> Result<()> {
 fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Result<ExitCode> {
     let agent = env_var("SPRRW_RAI_AGENT")?;
 
+    let exports = workspace.root.join("exports");
+    std::fs::create_dir_all(&exports)
+        .with_context(|| format!("Failed to create {}", exports.display()))?;
+
     let (_config_dir, config_path) = AgentConfig::Client {
         socket: "/rai/run/server.sock",
         session,
@@ -97,6 +101,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
         model: flags.model.as_ref(),
         daybreak: flags.daybreak,
         subagent_model: flags.subagent_model.as_ref(),
+        exports: exports.clone(),
         nvim: env_var("SPRRW_RAI_NVIM")?,
         subagent_limit: flags.subagent_limit,
         prompt: flags.prompt.as_deref(),
@@ -104,6 +109,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
     .write()?;
 
     let volumes = [
+        Volume::new(exports, "/rai/exports", Access::Rw, Kind::Dir),
         Volume::new(config_path, "/rai/config.json", Access::Ro, Kind::File),
         Volume::new(workspace.run_dir(), "/rai/run", Access::Ro, Kind::Dir),
     ];

@@ -122,7 +122,7 @@ fn find_syntax(token: &str) -> Option<Syntax> {
         .find_map(|set| set.find_syntax_by_token(token).map(|syntax| (set, syntax)))
 }
 
-fn highlight(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
+pub(crate) fn highlight(code: &str, lang: &str) -> Vec<Vec<Span<'static>>> {
     highlight_with(code, find_syntax(lang))
 }
 

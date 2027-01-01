@@ -3982,6 +3982,11 @@ rec {
             packageId = "memchr";
           }
           {
+            name = "pulldown-cmark-escape";
+            packageId = "pulldown-cmark-escape";
+            optional = true;
+          }
+          {
             name = "unicase";
             packageId = "unicase";
           }
@@ -3993,6 +3998,21 @@ rec {
           "pulldown-cmark-escape" = [ "dep:pulldown-cmark-escape" ];
           "serde" = [ "dep:serde" ];
           "simd" = [ "pulldown-cmark-escape?/simd" ];
+        };
+        resolvedDefaultFeatures = [ "html" "pulldown-cmark-escape" ];
+      };
+      "pulldown-cmark-escape" = rec {
+        crateName = "pulldown-cmark-escape";
+        version = "0.11.0";
+        edition = "2021";
+        sha256 = "1bp13akkz52p43vh2ffpgv604l3xd9b67b4iykizidnsbpdqlz80";
+        libName = "pulldown_cmark_escape";
+        authors = [
+          "Raph Levien <raph.levien@gmail.com>"
+          "Marcus Klaas de Vries <mail@marcusklaas.nl>"
+        ];
+        features = {
+          "simd" = [ ];
         };
       };
       "pxfm" = rec {
@@ -4422,6 +4442,7 @@ rec {
             name = "pulldown-cmark";
             packageId = "pulldown-cmark";
             usesDefaultFeatures = false;
+            features = [ "html" ];
           }
           {
             name = "rai-protocol";
@@ -4451,6 +4472,10 @@ rec {
           {
             name = "tempfile";
             packageId = "tempfile";
+          }
+          {
+            name = "time";
+            packageId = "time";
           }
           {
             name = "tokio";

@@ -169,6 +169,18 @@ impl App {
         }
     }
 
+    pub(crate) fn cmd_export(&mut self) {
+        self.editor.take();
+        if !self.chat.conv.is_loaded_for(&self.chat.cursor) {
+            self.error("Conversation is still loading");
+            return;
+        }
+        match crate::export::save(&self.chat.conv.nodes) {
+            Ok(name) => self.info(format!("Exported to {}", self.exports.join(name).display())),
+            Err(e) => self.error(format!("Export failed: {e}")),
+        }
+    }
+
     pub(crate) fn cmd_new(&mut self) {
         self.editor.take();
         self.new_conversation();

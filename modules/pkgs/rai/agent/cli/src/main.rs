@@ -51,6 +51,7 @@ struct ClientConfig {
     subagent_model: Option<SubagentModel>,
     subagent_limit: Option<SubagentLimit>,
     nvim: PathBuf,
+    exports: PathBuf,
     prompt: Option<String>,
 }
 
@@ -154,6 +155,7 @@ async fn client(config: ClientConfig) -> Result<(), String> {
         subagent_model,
         subagent_limit: config.subagent_limit.unwrap_or_default(),
         nvim: config.nvim,
+        exports: config.exports,
         prompt: config.prompt,
         default_hide_thinking: hello.default_hide_thinking,
     };

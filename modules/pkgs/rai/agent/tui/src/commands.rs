@@ -21,6 +21,11 @@ const fn command(name: &'static str, description: &'static str, run: Run) -> Com
 }
 
 pub const COMMANDS: &[Command] = &[
+    command(
+        "export",
+        "Export the current conversation branch to HTML",
+        Run::Plain(App::cmd_export),
+    ),
     command("new", "Start a new conversation", Run::Plain(App::cmd_new)),
     command(
         "btw",

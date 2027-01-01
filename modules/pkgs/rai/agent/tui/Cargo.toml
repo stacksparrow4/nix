@@ -8,12 +8,13 @@ rai-protocol.workspace = true
 base64.workspace = true
 crossterm.workspace = true
 futures.workspace = true
-pulldown-cmark.workspace = true
+pulldown-cmark = { workspace = true, features = ["html"] }
 ratatui.workspace = true
 serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 serde_json.workspace = true
 syntect.workspace = true
 tempfile = "3"
+time = "0.3"
 tokio.workspace = true
 two-face.workspace = true
 unicode-segmentation.workspace = true

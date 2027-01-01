@@ -44,6 +44,7 @@ pub struct Startup {
     pub daybreak: Option<Daybreak>,
     pub subagent_model: SubagentModel,
     pub subagent_limit: SubagentLimit,
+    pub exports: std::path::PathBuf,
     pub nvim: std::path::PathBuf,
     pub prompt: Option<String>,
     pub default_hide_thinking: bool,
@@ -300,6 +301,7 @@ struct Menus {
 }
 
 pub struct App {
+    exports: std::path::PathBuf,
     net: Net,
     pub cache: Cache,
     pub server: Server,
@@ -326,6 +328,7 @@ impl App {
     pub fn new(conn: Arc<Connection>, startup: Startup) -> App {
         let autosubmit = startup.prompt.is_some();
         let mut app = App {
+            exports: startup.exports,
             net: Net {
                 conn,
                 pending: HashMap::new(),

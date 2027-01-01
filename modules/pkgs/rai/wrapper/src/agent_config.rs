@@ -32,6 +32,7 @@ pub enum AgentConfig<'a> {
         daybreak: Option<Daybreak>,
         subagent_model: Option<&'a SubagentModel>,
         nvim: String,
+        exports: PathBuf,
         subagent_limit: Option<SubagentLimit>,
         prompt: Option<&'a str>,
     },

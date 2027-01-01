@@ -4,6 +4,7 @@ mod commands;
 mod complete;
 mod conversation;
 mod editor;
+mod export;
 mod goal;
 mod graph;
 mod keymap;
