@@ -1,6 +1,4 @@
 def main : List String → IO Unit
-  | ["run"] => do
-    IO.println "running"
   | ["new", projName] => do
     let _ ← IO.Process.run {
       cmd := "lake",
@@ -45,7 +43,20 @@ theorem establishLaws : Laws := by sorry"
     IO.FS.writeFile (projPath / "AI" / "Proofs.lean") "import Core.Laws
 
 theorem establishLaws : Laws := by sorry"
+    IO.FS.writeFile (projPath / "rai-config.yaml") "max-mode: ro-cwd
+default-goal:
+  goal: |
+    Make `lake comparator` succeed by filling in files in the ./AI directory only.
+  limit: 80
+  check: |
+    tdir=$(mktemp -d)
+    cp -r * $tdir
+    cd $tdir
+    lake build || true
+    lake comparator
+volumes:
+- ./AI:/root/box/AI:rw
+"
     IO.println s!"Created {projPath}"
   | _ => do
     IO.println "Usage: rai-prove new myproject"
-    IO.println "       rai-prove run"
