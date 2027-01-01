@@ -23,7 +23,7 @@ fn continuation_prompt(objective: &str) -> String {
 
 Objective: {objective}
 
-Choose the next concrete action toward the objective and avoid repeating work that is already done. Maintain up-to-date and correct notes. Any context not written to a note will be completely discarded at the end of each cycle.
+Choose the next concrete action toward the objective and avoid repeating work that is already done. Context will be discarded at the end of the cycle, make sure that all progress has been saved to disk before finishing a cycle.
 
 Before deciding the goal is achieved, verify with evidence that every requirement is met. Call complete_goal if and only if the goal is fully verified to be achieved."
     )
