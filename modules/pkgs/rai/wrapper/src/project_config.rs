@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     daybreak::Daybreak,
+    flags::Shared,
     notes::NotesName,
     volume::{Volume, VolumeSpec},
 };
@@ -27,8 +28,7 @@ pub struct Project {
 #[derive(Debug, PartialEq, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct RaiConfig {
-    #[serde(default)]
-    pub git: bool,
+    pub max_mode: Option<Shared>,
     pub models_list: Option<ModelsList>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: Option<SubagentModel>,

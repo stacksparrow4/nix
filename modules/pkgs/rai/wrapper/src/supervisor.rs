@@ -228,10 +228,21 @@ pub fn run(plan: &str) -> Result<()> {
         volumes.push(Volume::home(".config/brave-search", Access::Ro, Kind::Dir)?);
     }
 
-    let mut shared: Vec<SharedSandbox> = match workspace.cwd {
-        Some(_) => Shared::ALL.into_iter().map(SharedSandbox::new).collect(),
-        None => vec![],
-    };
+    let mut shared = Vec::new();
+    if workspace.cwd.is_some() {
+        let max = project
+            .config
+            .as_ref()
+            .and_then(|c| c.max_mode)
+            .unwrap_or(Shared::RwGit);
+        for mode in Shared::ALL {
+            if mode <= max {
+                shared.push(SharedSandbox::new(mode));
+            } else {
+                sandbox::cleanup(&workspace, mode.id());
+            }
+        }
+    }
     for sandbox in &mut shared {
         sandbox.tick(&workspace);
     }

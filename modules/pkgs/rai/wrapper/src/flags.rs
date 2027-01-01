@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Args,
@@ -25,10 +25,13 @@ pub enum Mode {
     None,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 pub enum Shared {
+    #[serde(rename = "ro-cwd")]
     Ro,
+    #[serde(rename = "cwd")]
     Rw,
+    #[serde(rename = "git")]
     RwGit,
 }
 
@@ -88,9 +91,16 @@ impl Flags {
             Profile::Standard
         };
 
-        let cwd = (args.cwd || args.ro_cwd || args.git)
-            .then(current_dir)
-            .transpose()?;
+        let requested = if args.git {
+            Some(Shared::RwGit)
+        } else if args.cwd {
+            Some(Shared::Rw)
+        } else if args.ro_cwd {
+            Some(Shared::Ro)
+        } else {
+            None
+        };
+        let cwd = requested.map(|_| current_dir()).transpose()?;
         let (project, agents_md) = match &cwd {
             Some(cwd) => (
                 project_config::find(cwd)?,
@@ -102,12 +112,9 @@ impl Flags {
 
         let mode = if !profile.sandboxed() {
             Mode::None
-        } else if args.git || (args.cwd && config.is_some_and(|c| c.git)) {
-            Mode::RwGit
-        } else if args.cwd {
-            Mode::Rw
-        } else if args.ro_cwd {
-            Mode::Ro
+        } else if let Some(requested) = requested {
+            let max = config.and_then(|c| c.max_mode).unwrap_or(Shared::RwGit);
+            Mode::from(requested.min(max))
         } else {
             Mode::Session
         };
