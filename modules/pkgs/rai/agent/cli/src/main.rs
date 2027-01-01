@@ -37,6 +37,7 @@ struct ServerConfig {
     subagents: bool,
     manager: bool,
     models: Option<Vec<String>>,
+    default_goal: Option<rai_protocol::GoalConfig>,
 }
 
 #[derive(Deserialize)]
@@ -49,8 +50,7 @@ struct ClientConfig {
     daybreak: Option<Daybreak>,
     subagent_model: Option<SubagentModel>,
     subagent_limit: Option<SubagentLimit>,
-    default_goal: Option<String>,
-    goal_limit: Option<f64>,
+    nvim: PathBuf,
     prompt: Option<String>,
 }
 
@@ -125,6 +125,7 @@ async fn serve(config: ServerConfig) -> Result<(), String> {
             scoped_models: user.scoped_models,
             default_hide_thinking: user.default_hide_thinking,
             allowed,
+            default_goal: config.default_goal.unwrap_or_default(),
         },
         bridge,
     )?;
@@ -152,8 +153,7 @@ async fn client(config: ClientConfig) -> Result<(), String> {
         daybreak: config.daybreak,
         subagent_model,
         subagent_limit: config.subagent_limit.unwrap_or_default(),
-        default_goal: config.default_goal,
-        goal_limit: config.goal_limit,
+        nvim: config.nvim,
         prompt: config.prompt,
         default_hide_thinking: hello.default_hide_thinking,
     };

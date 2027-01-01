@@ -32,11 +32,19 @@ pub struct RaiConfig {
     pub models_list: Option<ModelsList>,
     pub daybreak: Option<Daybreak>,
     pub subagent_model: Option<SubagentModel>,
-    pub default_goal: Option<String>,
-    pub goal_limit: Option<GoalLimit>,
+    pub default_goal: Option<GoalConfig>,
     pub subagent_limit: Option<SubagentLimit>,
     pub notes: Option<NotesName>,
     pub volumes: Option<Vec<VolumeSpec>>,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoalConfig {
+    #[serde(default)]
+    pub goal: String,
+    pub limit: Option<GoalLimit>,
+    pub check: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

@@ -87,6 +87,7 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
     });
 
     let mut events = rt.subscribe();
+    let (goal, goal_config) = rt.goal_info();
     let _ = out.send(ServerMsg::Hello(Hello {
         workspace: rt.workspace().to_string(),
         models: rt.models(),
@@ -97,7 +98,8 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
         generations: rt.active_generations(),
         pins: rt.pins(),
         queues: rt.queues(),
-        goal: rt.goal_info(),
+        goal,
+        goal_config,
     }));
 
     let events_task = {
@@ -135,6 +137,11 @@ async fn handle_connection(rt: Runtime, stream: UnixStream, conn: ConnId) {
 
         let id = msg.id;
         let request = match msg.request {
+            request @ Request::GoalConfigure { .. } => {
+                let result = handle_request(&rt, conn, request).await;
+                let _ = out.send(ServerMsg::Response { id, result });
+                continue;
+            }
             Request::Login { provider, method } => {
                 tokio::spawn(run_login(
                     rt.clone(),
@@ -289,22 +296,18 @@ async fn handle_request(rt: &Runtime, conn: ConnId, request: Request) -> Result<
             rt.submit(conn, parent, text, images, launch, reset).await?,
         )),
         Request::GoalStart {
-            objective,
             parent,
             generation,
             launch,
-            limit,
         } => Ok(
-            match rt
-                .goal_start(conn, objective, parent, generation, launch, limit)
-                .await?
+            match rt.goal_start(conn, parent, generation, launch).await?
             {
                 Some(submitted) => Response::Submitted(submitted),
                 None => Response::Ok,
             },
         ),
         Request::GoalLastLap { value } => rt.goal_last_lap(value).map(|()| Response::Ok),
-        Request::GoalLimit { limit } => rt.goal_limit(limit).map(|()| Response::Ok),
+        Request::GoalConfigure { config } => rt.goal_configure(config).map(|()| Response::Ok),
         Request::SubagentLimit { limit } => {
             rt.subagent_limit(conn, limit);
             Ok(Response::Ok)

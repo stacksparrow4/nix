@@ -122,7 +122,7 @@ fn status_note(result: &BashResult) -> Option<String> {
         .map(|code| format!("Command exited with code {code}"))
 }
 
-fn render(result: &BashResult) -> String {
+pub(crate) fn render(result: &BashResult) -> String {
     let mut text = String::new();
     if result.truncated {
         let shown = result.output.split('\n').count();

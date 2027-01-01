@@ -44,15 +44,13 @@ pub enum Request {
         reset: bool,
     },
     GoalStart {
-        objective: Option<String>,
         parent: Option<NodeId>,
         generation: Option<String>,
         #[serde(flatten)]
         launch: LaunchParams,
-        limit: Option<f64>,
     },
     GoalLastLap { value: Option<bool> },
-    GoalLimit { limit: Option<f64> },
+    GoalConfigure { config: GoalConfig },
     SubagentLimit { limit: SubagentLimit },
     GoalHandover,
     GoalCancel,
@@ -146,10 +144,28 @@ impl GoalPhase {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GoalInfo {
-    pub objective: String,
     pub lap: u32,
     pub phase: GoalPhase,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GoalConfig {
+    #[serde(default)]
+    pub goal: String,
     pub limit: Option<f64>,
+    pub check: Option<String>,
+}
+
+impl GoalConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(limit) = self.limit
+            && !(limit > 0.0 && limit <= 100.0)
+        {
+            return Err("Goal limit must be greater than 0 and at most 100".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -228,6 +244,7 @@ pub enum Event {
         queue: Vec<Queued>,
     },
     GoalChanged {
+        config: GoalConfig,
         goal: Option<GoalInfo>,
         notice: Option<String>,
     },
@@ -257,6 +274,7 @@ pub struct Hello {
     pub queues: std::collections::HashMap<String, Vec<Queued>>,
     #[serde(default)]
     pub goal: Option<GoalInfo>,
+    pub goal_config: GoalConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

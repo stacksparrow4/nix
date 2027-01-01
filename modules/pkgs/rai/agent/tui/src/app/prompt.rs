@@ -1,5 +1,5 @@
 use rai_protocol::{
-    Attachment, Completion, NodeId, QueueKind, Queued, Request, SubagentLimit, SubagentModel, parse_percent,
+    Attachment, Completion, GoalConfig, NodeId, QueueKind, Queued, Request, SubagentLimit, SubagentModel,
 };
 use ratatui::crossterm::event::KeyEvent;
 
@@ -191,14 +191,16 @@ impl App {
         }
     }
 
-    pub(crate) fn cmd_goal(&mut self, objective: &str) {
-        let objective = match objective.is_empty() {
-            true => self.settings.default_goal.clone(),
-            false => Some(objective.to_string()),
-        };
-        match objective {
-            Some(objective) => self.start_goal(Some(objective)),
-            None => self.error("Usage: /goal <objective>"),
+    pub(crate) fn cmd_goal(&mut self) {
+        self.editor.take();
+        self.edit_goal = true;
+    }
+
+    pub fn on_goal_edit(&mut self, result: Result<Option<GoalConfig>, String>) {
+        match result {
+            Ok(Some(config)) => self.send(Request::GoalConfigure { config }, Pending::Goal),
+            Ok(None) => {}
+            Err(message) => self.error(message),
         }
     }
 
@@ -311,7 +313,8 @@ impl App {
     pub fn goal_label(&self) -> Option<String> {
         let goal = self.server.goal.as_ref()?;
         let state = goal.phase.label().map(str::to_string);
-        let limit = goal.limit.map(|limit| format!("limit: {limit}%"));
+        let limit = self.server.goal_config.limit
+            .map(|limit| format!("limit: {limit}%"));
         let parts = [state, limit].into_iter().flatten().collect::<Vec<_>>();
         Some(match parts.is_empty() {
             true => "goal".to_string(),
@@ -332,7 +335,7 @@ impl App {
         });
     }
 
-    pub(crate) fn start_goal(&mut self, objective: Option<String>) {
+    pub(crate) fn start_goal(&mut self) {
         let generation = self.viewed_generation();
         if !self.writable(generation.is_none()) {
             return;
@@ -345,11 +348,9 @@ impl App {
         };
         self.editor.take();
         let request = Request::GoalStart {
-            objective,
             parent: self.chat.cursor.clone(),
             generation,
             launch,
-            limit: self.settings.goal_limit,
         };
         self.send(request, Pending::Goal);
     }
@@ -362,43 +363,10 @@ impl App {
         true
     }
 
-    pub(crate) fn set_goal_limit(&mut self, args: &[&str]) {
-        match args.join("").as_str() {
-            "" => {
-                self.editor.take();
-                let text = match self.settings.goal_limit {
-                    Some(limit) => format!("Goal limit: {limit}%"),
-                    None => "Goal limit: off".to_string(),
-                };
-                self.info(text);
-            }
-            "now" => {
-                if self.require_goal() {
-                    self.editor.take();
-                    self.send(Request::GoalHandover, Pending::Goal);
-                }
-            }
-            value => {
-                let limit = match value {
-                    "off" => None,
-                    value => {
-                        let Some(percent) = parse_percent(value) else {
-                            self.error("Usage: /goal-limit <percent>% | off | now");
-                            return;
-                        };
-                        Some(percent)
-                    }
-                };
-                self.editor.take();
-                self.settings.goal_limit = limit;
-                self.info(match limit {
-                    Some(percent) => format!("Goal limit set to {percent}%"),
-                    None => "Goal limit disabled.".to_string(),
-                });
-                if self.server.goal.is_some() {
-                    self.send(Request::GoalLimit { limit }, Pending::Goal);
-                }
-            }
+    pub(crate) fn goal_finish_now(&mut self) {
+        if self.require_goal() {
+            self.editor.take();
+            self.send(Request::GoalHandover, Pending::Goal);
         }
     }
 
@@ -406,7 +374,7 @@ impl App {
         let value = args.join("");
         if value.is_empty() {
             self.editor.take();
-            let text = match (self.settings.subagent_limit, self.settings.goal_limit) {
+            let text = match (self.settings.subagent_limit, self.server.goal_config.limit) {
                 (SubagentLimit::Inherit, Some(limit)) => {
                     format!("Subagent limit: inherit (goal limit: {limit}% during goals)")
                 }

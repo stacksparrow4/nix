@@ -132,6 +132,13 @@ impl Screen {
         self.height as usize
     }
 
+    pub fn invalidate(&mut self) {
+        if let Ok((width, height)) = crossterm::terminal::size() {
+            self.resize(width, height);
+        }
+        self.clear = true;
+    }
+
     pub fn resize(&mut self, width: u16, height: u16) {
         if (width, height) != (self.width, self.height) {
             self.width = width;

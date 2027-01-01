@@ -97,8 +97,7 @@ fn run_client(workspace: &Workspace, flags: &Flags, session: Option<&str>) -> Re
         model: flags.model.as_ref(),
         daybreak: flags.daybreak,
         subagent_model: flags.subagent_model.as_ref(),
-        default_goal: flags.default_goal.as_deref(),
-        goal_limit: flags.goal_limit,
+        nvim: env_var("SPRRW_RAI_NVIM")?,
         subagent_limit: flags.subagent_limit,
         prompt: flags.prompt.as_deref(),
     }

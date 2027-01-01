@@ -4,6 +4,7 @@ mod commands;
 mod complete;
 mod conversation;
 mod editor;
+mod goal;
 mod graph;
 mod keymap;
 mod markdown;
@@ -37,6 +38,11 @@ use crate::{
 
 const BUSY_TICK: Duration = Duration::from_millis(80);
 const IDLE_TICK: Duration = Duration::from_secs(1);
+
+fn enable_keys() {
+    let _ = std::io::stdout().write_all(term::keys_on().as_bytes());
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+}
 
 fn restore() {
     let mut out = std::io::stdout();
@@ -73,8 +79,7 @@ pub async fn run(
     enable_raw_mode().map_err(|e| format!("Failed to enable raw mode: {e}"))?;
     let kitty = supports_keyboard_enhancement().unwrap_or(false);
     term::KITTY.store(kitty, std::sync::atomic::Ordering::SeqCst);
-    let _ = std::io::stdout().write_all(term::keys_on().as_bytes());
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    enable_keys();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
@@ -88,6 +93,7 @@ pub async fn run(
         }
     };
 
+    let nvim = startup.nvim.clone();
     let mut app = App::new(conn, startup);
     app.on_hello(hello);
     let mut events = EventStream::new();
@@ -95,6 +101,17 @@ pub async fn run(
     let mut bar: Option<bool> = None;
 
     loop {
+        if std::mem::take(&mut app.edit_goal) {
+            drop(events);
+            restore();
+            let result = goal::edit(&nvim, &app.server.goal_config).await;
+            enable_raw_mode().map_err(|e| format!("Failed to enable raw mode: {e}"))?;
+            enable_keys();
+            events = EventStream::new();
+            bar = None;
+            screen.invalidate();
+            app.on_goal_edit(result.map_err(|e| format!("Failed to edit goal: {e}")));
+        }
         if std::mem::take(&mut app.paste_image) {
             app.on_image(clipboard::image().await);
         }

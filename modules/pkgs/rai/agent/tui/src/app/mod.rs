@@ -14,9 +14,10 @@ use std::{
 
 use rai_protocol::client::{Connection, Incoming};
 use rai_protocol::{
-    AuthMethod, Daybreak, Event, Generation, GenerationState, GoalInfo, Hello, ModelInfo, Node, NodeId,
-    NodeKind, NodeStatus, NodeSummary, Pin, QueueKind, Queued, Request, Response, SandboxInfo,
-    SandboxMode, SandboxState, SubagentLimit, SubagentModel, Submitted, Thinking, ToolState, UsageInfo,
+    AuthMethod, Daybreak, Event, Generation, GenerationState, GoalConfig, GoalInfo, Hello, ModelInfo,
+    Node, NodeId, NodeKind, NodeStatus, NodeSummary, Pin, QueueKind, Queued, Request, Response,
+    SandboxInfo, SandboxMode, SandboxState, SubagentLimit, SubagentModel, Submitted, Thinking,
+    ToolState, UsageInfo,
 };
 
 pub use cache::{Cache, CacheKey};
@@ -43,8 +44,7 @@ pub struct Startup {
     pub daybreak: Option<Daybreak>,
     pub subagent_model: SubagentModel,
     pub subagent_limit: SubagentLimit,
-    pub default_goal: Option<String>,
-    pub goal_limit: Option<f64>,
+    pub nvim: std::path::PathBuf,
     pub prompt: Option<String>,
     pub default_hide_thinking: bool,
 }
@@ -116,6 +116,7 @@ pub struct Server {
     pub queues: HashMap<String, Vec<Queued>>,
     pub sandboxes: Vec<SandboxInfo>,
     pub goal: Option<GoalInfo>,
+    pub goal_config: GoalConfig,
     finished_leaf: HashMap<String, NodeId>,
 }
 
@@ -128,8 +129,6 @@ pub struct Settings {
     pub subagent_limit: SubagentLimit,
     pub sandbox: Option<String>,
     default_mode: SandboxMode,
-    pub goal_limit: Option<f64>,
-    default_goal: Option<String>,
     session: Option<String>,
 }
 
@@ -320,6 +319,7 @@ pub struct App {
     pub quit: bool,
     pub yank: Option<String>,
     pub paste_image: bool,
+    pub edit_goal: bool,
 }
 
 impl App {
@@ -340,6 +340,7 @@ impl App {
                 queues: HashMap::new(),
                 sandboxes: vec![],
                 goal: None,
+                goal_config: GoalConfig::default(),
                 finished_leaf: HashMap::new(),
             },
             settings: Settings {
@@ -351,8 +352,6 @@ impl App {
                 subagent_limit: startup.subagent_limit,
                 sandbox: None,
                 default_mode: startup.mode,
-                goal_limit: startup.goal_limit,
-                default_goal: startup.default_goal,
                 session: startup.session,
             },
             chat: Chat {
@@ -396,6 +395,7 @@ impl App {
             quit: false,
             yank: None,
             paste_image: false,
+            edit_goal: false,
         };
         if let Some(prompt) = startup.prompt {
             app.editor.set(&prompt);
@@ -536,6 +536,7 @@ impl App {
         self.server.pins = hello.pins;
         self.server.queues = hello.queues;
         self.server.goal = hello.goal;
+        self.server.goal_config = hello.goal_config;
         self.server.gens = hello
             .generations
             .into_iter()
@@ -781,7 +782,8 @@ impl App {
                 }
             }
             Event::SandboxReady(info) | Event::SandboxGone(info) => self.sandbox_event(info),
-            Event::GoalChanged { goal, notice } => {
+            Event::GoalChanged { goal, config, notice } => {
+                self.server.goal_config = config;
                 self.server.goal = goal;
                 if let Some(notice) = notice {
                     self.info(notice);

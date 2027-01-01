@@ -21,7 +21,8 @@ use rai_ai::{
     Bridge, Daybreak, EndpointRow, ModelInfo, Pin, SubagentLimit, Thinking, UsageInfo, routable,
 };
 use rai_protocol::{
-    Completion, CostChange, Event, LaunchParams, ModelList, QueueKind, Queued, SandboxInfo, Submitted,
+    Completion, CostChange, Event, GoalConfig, LaunchParams, ModelList, QueueKind, Queued, SandboxInfo,
+    Submitted,
 };
 use rai_sandbox::Sandbox;
 use rai_tree::{
@@ -57,6 +58,7 @@ pub struct RuntimeConfig {
     pub scoped_models: Vec<String>,
     pub default_hide_thinking: bool,
     pub allowed: Option<Vec<String>>,
+    pub default_goal: GoalConfig,
 }
 
 struct Running {
@@ -73,7 +75,7 @@ struct Running {
 struct State {
     gens: HashMap<String, Running>,
     goal: Option<Goal>,
-    last_goal: Option<String>,
+    goal_config: GoalConfig,
 }
 
 impl State {
@@ -170,7 +172,9 @@ impl Runtime {
             scoped_models,
             default_hide_thinking,
             allowed,
+            default_goal,
         } = config;
+        default_goal.validate()?;
         let store = Store::open(&db_path)?;
         let recovered = store.recover()?;
         if !recovered.is_empty() {
@@ -202,7 +206,10 @@ impl Runtime {
                 writer,
                 readers: Arc::new(ReadPool::new(db_path)),
                 events,
-                state: Mutex::default(),
+                state: Mutex::new(State {
+                    goal_config: default_goal,
+                    ..State::default()
+                }),
                 sandboxes,
                 pins: Mutex::new(Pins::load(pins_path)),
                 finished: Notify::new(),
@@ -958,10 +965,13 @@ impl Host for LocalStore<'_> {
         self.goal_tool || self.goal_active()
     }
 
-    fn goal_complete(&self) {
-        if let Some(g) = self.generation {
-            self.rt.goal_complete(g);
-        }
+    fn goal_attempt(&self) -> Option<rai_agent::goal::Attempt> {
+        self.rt.goal_attempt(self.generation?)
+    }
+
+    fn goal_complete(&self, attempt: &rai_agent::goal::Attempt) -> bool {
+        self.generation
+            .is_some_and(|g| self.rt.goal_complete(g, attempt))
     }
 
     fn spawner(&self) -> Option<&dyn Spawner> {

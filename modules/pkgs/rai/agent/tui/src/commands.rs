@@ -49,18 +49,18 @@ pub const COMMANDS: &[Command] = &[
     ),
     command(
         "goal",
-        "Set a long-running goal the agent pursues until complete",
-        Run::Rest(App::cmd_goal),
+        "Edit the goal configuration in Neovim",
+        Run::Plain(App::cmd_goal),
     ),
     command(
-        "goal-resume",
-        "Resume the last goal without resetting the context",
-        Run::Plain(|app| app.start_goal(None)),
+        "goal-start",
+        "Start or resume the configured goal without resetting the context",
+        Run::Plain(App::start_goal),
     ),
     command(
-        "goal-limit",
-        "Hand over to a fresh context at a context usage percentage (e.g. 50%, off or now)",
-        Run::Words(App::set_goal_limit),
+        "goal-finish-now",
+        "Hand over the goal at the end of the current turn",
+        Run::Plain(App::goal_finish_now),
     ),
     command(
         "goal-last-lap",

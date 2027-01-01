@@ -7,7 +7,7 @@ use tempfile::{TempDir, tempdir};
 use crate::{
     daybreak::Daybreak,
     flags::Mode,
-    project_config::{GoalLimit, ModelKey, SubagentLimit, SubagentModel},
+    project_config::{GoalConfig, ModelKey, SubagentLimit, SubagentModel},
 };
 
 #[derive(Serialize)]
@@ -21,6 +21,7 @@ pub enum AgentConfig<'a> {
         web_search: Option<String>,
         subagents: bool,
         manager: bool,
+        default_goal: Option<&'a GoalConfig>,
         models: Option<&'a [ModelKey]>,
     },
     Client {
@@ -30,8 +31,7 @@ pub enum AgentConfig<'a> {
         model: Option<&'a ModelKey>,
         daybreak: Option<Daybreak>,
         subagent_model: Option<&'a SubagentModel>,
-        default_goal: Option<&'a str>,
-        goal_limit: Option<GoalLimit>,
+        nvim: String,
         subagent_limit: Option<SubagentLimit>,
         prompt: Option<&'a str>,
     },

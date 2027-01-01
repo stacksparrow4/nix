@@ -46,7 +46,8 @@ pub trait Host: Send + Sync {
     fn goal_tool(&self) -> bool {
         self.goal_active()
     }
-    fn goal_complete(&self);
+    fn goal_attempt(&self) -> Option<goal::Attempt>;
+    fn goal_complete(&self, attempt: &goal::Attempt) -> bool;
     fn spawner(&self) -> Option<&dyn task::Spawner>;
 }
 
@@ -586,10 +587,7 @@ impl Agent {
             task::NAME if self.tools.task => {
                 task::run(host.spawner(), turn_id, &call.id, args, cancel).await
             }
-            goal::NAME if host.goal_active() => {
-                host.goal_complete();
-                (ToolResult::new(goal::RESULT, false), ToolEnd::Done)
-            }
+            goal::NAME if host.goal_active() => goal::run(host, sandbox, cancel).await,
             goal::NAME if host.goal_tool() => (
                 ToolResult::new(goal::SUBAGENT_ERROR, true),
                 ToolEnd::Done,

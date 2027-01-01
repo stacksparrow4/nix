@@ -159,6 +159,7 @@ pub fn run(plan: &str) -> Result<()> {
         web_search: bx.clone(),
         subagents: workspace.profile.subagents(),
         manager: workspace.profile.manager(),
+        default_goal: project.config.as_ref().and_then(|c| c.default_goal.as_ref()),
         models: project
             .config
             .as_ref()

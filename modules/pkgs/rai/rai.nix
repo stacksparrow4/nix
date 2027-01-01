@@ -32,6 +32,7 @@
           raiWrapper = pkgs.writeShellApplication {
             name = "rai";
             text = ''
+              export SPRRW_RAI_NVIM=${self'.packages.nvim}/bin/nvim
               export SPRRW_RAI_AGENT=${agent}/bin/rai-agent
               export SPRRW_RAI_TOOLS=${tools}/bin/rai-tools
               export SPRRW_RAI_PI_BRIDGE=${piBridge}/bin/rai-pi-bridge

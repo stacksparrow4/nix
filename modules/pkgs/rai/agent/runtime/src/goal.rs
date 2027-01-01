@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use rai_agent::{Outcome, TurnEnd};
+use rai_agent::{Outcome, TurnEnd, goal::Attempt};
 use rai_ai::SubagentLimit;
-use rai_protocol::{Event, GoalInfo, GoalPhase, QueueKind, Queued, Submitted};
+use rai_protocol::{Event, GoalConfig, GoalInfo, GoalPhase, QueueKind, Queued, Submitted};
 use rai_tree::{ForkKind, Generation, Node, NodeId, SandboxMode, context_percent};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
@@ -14,7 +14,7 @@ const HANDOVER_MAX_TURNS: u32 = 5;
 const MAX_FAILURES: u32 = 3;
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
 const SANDBOX_WAIT: Duration = Duration::from_secs(300);
-const CANCELLED: &str = "Goal cancelled. Use /goal-resume to resume it.";
+const CANCELLED: &str = "Goal cancelled. Use /goal-start to resume it.";
 const NO_GOAL: &str = "No active goal.";
 
 fn continuation_prompt(objective: &str) -> String {
@@ -33,15 +33,6 @@ fn retry_prompt(error: &str) -> String {
     format!("The previous run was interrupted ({error}). Continue where you left off.")
 }
 
-pub(crate) fn valid_limit(limit: Option<f64>) -> Result<Option<f64>, String> {
-    match limit {
-        Some(l) if !(l > 0.0 && l <= 100.0) => {
-            Err("Goal limit must be a percentage between 0 and 100".to_string())
-        }
-        limit => Ok(limit),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Handover {
     Idle,
@@ -50,10 +41,8 @@ enum Handover {
 }
 
 pub(crate) struct Goal {
-    objective: String,
     conn: ConnId,
     params: LaunchParams,
-    limit: Option<f64>,
     last_lap: bool,
     handover: Handover,
     lap: u32,
@@ -67,7 +56,6 @@ pub(crate) struct Goal {
 impl Goal {
     fn info(&self) -> GoalInfo {
         GoalInfo {
-            objective: self.objective.clone(),
             lap: self.lap,
             phase: if self.retrying {
                 GoalPhase::Retrying
@@ -78,7 +66,6 @@ impl Goal {
             } else {
                 GoalPhase::Running
             },
-            limit: self.limit,
         }
     }
 }
@@ -90,12 +77,17 @@ pub(crate) enum Next {
 }
 
 impl Runtime {
-    pub fn goal_info(&self) -> Option<GoalInfo> {
-        self.state().goal.as_ref().map(Goal::info)
+    pub fn goal_info(&self) -> (Option<GoalInfo>, GoalConfig) {
+        let state = self.state();
+        (
+            state.goal.as_ref().map(Goal::info),
+            state.goal_config.clone(),
+        )
     }
 
     fn publish_goal(&self, state: &State, notice: Option<String>) {
         let _ = self.inner.events.send(Event::GoalChanged {
+            config: state.goal_config.clone(),
             goal: state.goal.as_ref().map(Goal::info),
             notice,
         });
@@ -135,11 +127,29 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn goal_complete(&self, generation: &str) {
-        let mut state = self.state();
-        if state.owns_goal(generation) {
-            self.end_goal_locked(&mut state, "Goal complete.");
+    pub(crate) fn goal_attempt(&self, generation: &str) -> Option<Attempt> {
+        let state = self.state();
+        let goal = state
+            .goal
+            .as_ref()
+            .filter(|g| g.generation.as_deref() == Some(generation))?;
+        let check = state.goal_config.check.clone();
+        if check.is_some() {
+            self.publish_goal(&state, Some("Running goal check…".into()));
         }
+        Some(Attempt {
+            check,
+            cancel: goal.cancel.clone(),
+        })
+    }
+
+    pub(crate) fn goal_complete(&self, generation: &str, attempt: &Attempt) -> bool {
+        let mut state = self.state();
+        if attempt.cancel.is_cancelled() || !state.owns_goal(generation) {
+            return false;
+        }
+        self.end_goal_locked(&mut state, "Goal complete.");
+        true
     }
 
     pub(crate) fn goal_follow(&self, from: &str, to: &str) {
@@ -154,41 +164,29 @@ impl Runtime {
     pub async fn goal_start(
         &self,
         conn: ConnId,
-        objective: Option<String>,
         parent: Option<NodeId>,
         generation: Option<String>,
         params: LaunchParams,
-        limit: Option<f64>,
     ) -> Result<Option<Submitted>, String> {
-        let limit = valid_limit(limit)?;
         let launch = self.launch(conn, &params)?;
         let objective = {
             let mut state = self.state();
             if state.goal.is_some() {
                 return Err("A goal is already active".to_string());
             }
-            let objective = match objective
-                .map(|o| o.trim().to_string())
-                .filter(|o| !o.is_empty())
-            {
-                Some(objective) => objective,
-                None => state
-                    .last_goal
-                    .clone()
-                    .ok_or("No previous goal to resume.")?,
-            };
+            let objective = state.goal_config.goal.trim().to_string();
+            if objective.is_empty() {
+                return Err("Set a goal with /goal first.".into());
+            }
             let attach = generation.filter(|id| state.gens.get(id).is_some_and(|r| r.accepting));
             let notice = match attach {
                 Some(_) => format!("Goal set: {objective} (the current run is the first lap)"),
                 None => format!("Goal set: {objective}"),
             };
             let attached = attach.is_some();
-            state.last_goal = Some(objective.clone());
             state.goal = Some(Goal {
-                objective: objective.clone(),
                 conn,
                 params,
-                limit,
                 last_lap: false,
                 handover: Handover::Idle,
                 lap: 1,
@@ -261,10 +259,9 @@ impl Runtime {
             .map(|r| r.subagent_limit)
             .unwrap_or_default();
         let inherited = state
-            .goal
-            .as_ref()
-            .filter(|g| g.generation.as_deref() == Some(generation))
-            .and_then(|g| g.limit);
+            .goal_config
+            .limit
+            .filter(|_| state.owns_goal(generation));
         limit.resolve(inherited)
     }
 
@@ -282,13 +279,11 @@ impl Runtime {
         }
     }
 
-    pub fn goal_limit(&self, limit: Option<f64>) -> Result<(), String> {
-        let limit = valid_limit(limit)?;
+    pub fn goal_configure(&self, config: GoalConfig) -> Result<(), String> {
+        config.validate()?;
         let mut state = self.state();
-        if let Some(goal) = state.goal.as_mut() {
-            goal.limit = limit;
-            self.publish_goal(&state, None);
-        }
+        state.goal_config = config;
+        self.publish_goal(&state, Some("Goal configuration saved.".into()));
         Ok(())
     }
 
@@ -318,7 +313,11 @@ impl Runtime {
 
     pub(crate) fn goal_turn_end(&self, generation: &str, node: &Node, window: u64) -> TurnEnd {
         let mut state = self.state();
-        let State { gens, goal, .. } = &mut *state;
+        let State {
+            gens,
+            goal,
+            goal_config,
+        } = &mut *state;
         let Some(goal) = goal
             .as_mut()
             .filter(|g| g.generation.as_deref() == Some(generation))
@@ -339,7 +338,7 @@ impl Runtime {
             .turn()
             .and_then(|t| t.message.usage())
             .and_then(|u| context_percent(u.total_tokens, window));
-        let reached = matches!((goal.limit, percent), (Some(l), Some(p)) if p >= l);
+        let reached = matches!((goal_config.limit, percent), (Some(l), Some(p)) if p >= l);
         if goal.handover == Handover::Idle && !reached {
             return TurnEnd::Continue;
         }
@@ -386,7 +385,7 @@ impl Runtime {
                 if goal.last_lap {
                     self.end_goal_locked(
                         &mut state,
-                        "Goal loop ended; context kept. Use /goal-resume to restart.",
+                        "Goal loop ended; context kept. Use /goal-start to restart.",
                     );
                     return Next::Stop;
                 }
@@ -401,13 +400,13 @@ impl Runtime {
         if sandbox && mode == SandboxMode::Session {
             self.end_goal_locked(
                 &mut state,
-                "Goal paused: the session sandbox is gone. Use /goal-resume to continue.",
+                "Goal paused: the session sandbox is gone. Use /goal-start to continue.",
             );
             return Next::Stop;
         }
         if goal.failures >= MAX_FAILURES {
             let notice = format!(
-                "Goal paused after {MAX_FAILURES} failed attempts ({error}). Use /goal-resume to continue."
+                "Goal paused after {MAX_FAILURES} failed attempts ({error}). Use /goal-start to continue."
             );
             self.end_goal_locked(&mut state, &notice);
             return Next::Stop;
@@ -454,7 +453,7 @@ impl Runtime {
             waited = tokio::time::timeout(SANDBOX_WAIT, ready) => match waited {
                 Ok(()) => !cancel.is_cancelled(),
                 Err(_) => {
-                    self.end_goal("Goal paused: the sandbox did not come back. Use /goal-resume to continue.");
+                    self.end_goal("Goal paused: the sandbox did not come back. Use /goal-start to continue.");
                     false
                 }
             },
@@ -469,10 +468,18 @@ impl Runtime {
         let (conn, params, objective) = {
             let state = self.state();
             let goal = state.goal.as_ref().filter(|g| g.generation.is_none())?;
-            (goal.conn, goal.params.clone(), goal.objective.clone())
+            (
+                goal.conn,
+                goal.params.clone(),
+                state.goal_config.goal.trim().to_string(),
+            )
         };
         let paused =
-            |e: String| self.end_goal(&format!("Goal paused: {e}. Use /goal-resume to continue."));
+            |e: String| self.end_goal(&format!("Goal paused: {e}. Use /goal-start to continue."));
+        if objective.is_empty() && retry.is_none() {
+            self.end_goal("Goal paused: empty objective. Use /goal to configure it.");
+            return None;
+        }
         let launch = self.launch(conn, &params).map_err(paused).ok()?;
         let reset = retry.is_none();
         let text = match retry {
