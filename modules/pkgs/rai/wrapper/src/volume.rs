@@ -65,13 +65,6 @@ impl Volume {
         ))
     }
 
-    pub fn read_only(&self) -> Volume {
-        Volume {
-            access: Access::Ro,
-            ..self.clone()
-        }
-    }
-
     pub fn args(&self) -> [String; 2] {
         let kind = match self.kind {
             Kind::File => "file",

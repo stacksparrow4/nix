@@ -55,10 +55,7 @@ pub fn spawn(workspace: &Workspace, id: &str, shared: Option<Shared>) -> Result<
     if let Some(notes) = &notes {
         volumes.push(Volume::new(notes.path(), NOTES_DIR, Access::Rw, Kind::Dir));
     }
-    volumes.extend(workspace.volumes.iter().map(|v| match shared {
-        Some(Shared::Ro) => v.read_only(),
-        _ => v.clone(),
-    }));
+    volumes.extend_from_slice(&workspace.volumes);
 
     let mut cmd = Command::new("box");
     cmd.args(["--docker", "--nested-bwrap"])
