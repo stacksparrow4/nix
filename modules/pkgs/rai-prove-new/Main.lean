@@ -1,5 +1,5 @@
 def main : List String → IO Unit
-  | ["new", projName] => do
+  | [projName] => do
     let _ ← IO.Process.run {
       cmd := "lake",
       args := #["new", projName, "lib"]
@@ -47,6 +47,7 @@ theorem establishLaws : Laws := by sorry"
 default-goal:
   goal: |
     Make `lake comparator` succeed by filling in files in the ./AI directory only.
+    Test runs will need to occur in a temporary directory as the current working directory (excluding ./AI) is read-only.
   limit: 80
   check: |
     tdir=$(mktemp -d)
@@ -59,4 +60,4 @@ volumes:
 "
     IO.println s!"Created {projPath}"
   | _ => do
-    IO.println "Usage: rai-prove new myproject"
+    IO.println "Usage: rai-prove-new myproject"

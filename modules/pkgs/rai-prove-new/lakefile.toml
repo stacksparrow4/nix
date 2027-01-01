@@ -1,0 +1,7 @@
+name = "rai-prove-new"
+version = "0.1.0"
+defaultTargets = ["rai-prove-new"]
+
+[[lean_exe]]
+name = "rai-prove-new"
+root = "Main"

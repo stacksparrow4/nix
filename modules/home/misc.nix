@@ -11,6 +11,7 @@
         self'.packages.twitch-dl
         self'.packages.yt-dlp
         self'.packages.qpdf
+        self'.packages.rai-prove-new
         pkgs.semgrep
         pkgs.gh
         pkgs.ffmpeg

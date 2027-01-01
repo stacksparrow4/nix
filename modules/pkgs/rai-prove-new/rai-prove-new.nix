@@ -6,18 +6,18 @@
       ...
     }:
     let
-      rai-prove = pkgsUnstable.buildLakePackage {
-        pname = "rai-prove";
+      rai-prove-new = pkgsUnstable.buildLakePackage {
+        pname = "rai-prove-new";
         version = "0.1.0";
         src = ./.;
       };
     in
     {
-      packages.rai-prove = pkgsUnstable.writeShellApplication {
-        name = "rai-prove";
+      packages.rai-prove-new = pkgsUnstable.writeShellApplication {
+        name = "rai-prove-new";
         runtimeInputs = [ self'.packages.rai ];
         text = ''
-          exec ${rai-prove}/bin/rai-prove "$@"
+          exec ${rai-prove-new}/bin/rai-prove-new "$@"
         '';
       };
     };
