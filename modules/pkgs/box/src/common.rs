@@ -23,6 +23,12 @@ pub struct Cli {
     /// Docker image to use instead of alpine:latest (Docker backend only)
     #[arg(long = "docker-image", value_name = "IMAGE")]
     pub docker_image: Option<String>,
+    #[arg(
+        long,
+        requires = "docker",
+        help = "Allow nested bubblewrap by unmasking /proc and mounting /run/user (Podman only)"
+    )]
+    pub nested_bwrap: bool,
 
     /// Forward GPU devices and driver paths to the sandbox
     #[arg(long)]

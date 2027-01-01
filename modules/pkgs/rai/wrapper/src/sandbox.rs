@@ -61,7 +61,7 @@ pub fn spawn(workspace: &Workspace, id: &str, shared: Option<Shared>) -> Result<
     }));
 
     let mut cmd = Command::new("box");
-    cmd.arg("--docker")
+    cmd.args(["--docker", "--nested-bwrap"])
         .args(volumes.iter().flat_map(Volume::args))
         .args(shared.map_or(&[][..], Shared::box_args))
         .arg("--")

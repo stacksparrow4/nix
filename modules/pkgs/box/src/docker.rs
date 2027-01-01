@@ -55,6 +55,12 @@ pub fn run(args: &Cli, volume_mounts: Vec<Mount>) -> ! {
         if args.no_network { "none" } else { "host" }.to_string(),
     ]);
 
+    if args.nested_bwrap {
+        docker_args.extend(
+            ["--tmpfs", "/run/user", "--security-opt", "unmask=/proc/*"].map(String::from),
+        );
+    }
+
     if args.gpu {
         docker_args.extend(["--gpus".to_string(), "all".to_string()]);
     }
